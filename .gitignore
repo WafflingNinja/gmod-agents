@@ -1,0 +1,7 @@
+data/
+__pycache__/
+*.pyc
+.pytest_cache/
+# local-only configs (may contain machine addresses)
+config/*.live.json
+config/*.local.json

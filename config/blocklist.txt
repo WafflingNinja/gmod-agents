@@ -1,0 +1,9 @@
+# Outgoing chat filter. One case-insensitive Python regex per line.
+# Any bot chat line matching a pattern is dropped (never sent) and logged.
+# Add slurs / hateful terms you never want a bot to type, e.g. \bsomeword\b
+# Lines starting with # are comments. This ships with only generic patterns;
+# the personality rules also forbid slurs and hate speech.
+\bkill\s+your\s*self\b
+\bk\s*y\s*s\b
+\bgo\s+die\s+irl\b
+\bhitler\s+was\s+right\b

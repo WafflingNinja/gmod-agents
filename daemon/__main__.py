@@ -1,0 +1,163 @@
+"""CLI: python -m daemon {run,check,mcp} ..."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import signal
+import sys
+import threading
+from pathlib import Path
+
+from .config import ConfigError, load_config
+
+
+def _run(args) -> int:
+    from .server import Daemon, serve
+
+    cfg = load_config(args.config, force_provider=args.force_provider)
+    daemon = Daemon(cfg, seed=args.seed)
+    httpd = serve(daemon, args.host or cfg.host, args.port or cfg.port)
+    host, port = httpd.server_address[:2]
+    logging.info("gmai daemon on http://%s:%s  bots=%s", host, port,
+                 ", ".join(f"{b.id}({b.provider.name})" for b in cfg.bots))
+    if host not in ("127.0.0.1", "::1"):
+        logging.warning("listening on %s - not just localhost. Set server.token_env!", host)
+    daemon.start()
+    stop = threading.Event()
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    stop.wait()
+    logging.info("shutting down")
+    httpd.shutdown()
+    daemon.stop()
+    return 0
+
+
+def _check(args) -> int:
+    cfg = load_config(args.config, force_provider=args.force_provider)
+    bad = 0
+    print(f"config OK: {len(cfg.bots)} bots, listen {cfg.host}:{cfg.port}, data_dir {cfg.data_dir}")
+    for b in cfg.bots:
+        p = b.provider
+        key = ""
+        if p.api_key_env:
+            ok = bool(os.environ.get(p.api_key_env))
+            bad += not ok
+            key = f" key env {p.api_key_env}: {'set' if ok else 'MISSING'}"
+        print(f"  {b.id:12} name={b.name!r:18} provider={p.name} ({p.type}{' ' + p.model if p.model else ''}){key}")
+    return 1 if bad else 0
+
+
+def _kv(items: list) -> dict:
+    out = {}
+    for it in items:
+        k, sep, v = it.partition("=")
+        if not sep:
+            raise SystemExit(f"expected key=value, got {it!r}")
+        if v in ("true", "false"):
+            out[k] = v == "true"
+        else:
+            try:
+                out[k] = float(v) if "." in v else int(v)
+            except ValueError:
+                out[k] = v
+    return out
+
+
+def _ctl(args) -> int:
+    """Talk to a running daemon (testing / scripting helper)."""
+    import json
+    import urllib.error
+    import urllib.request
+
+    base = args.url.rstrip("/")
+    what, rest = args.what, args.rest
+    if what == "health":
+        method, path, body = "GET", "/v1/health", None
+    elif what == "cmd" and rest:
+        method, path, body = "POST", "/v1/control/command", {"command": rest[0], "args": rest[1:]}
+    elif what == "act" and len(rest) >= 2:
+        method, path, body = "POST", f"/v1/control/{rest[0]}/act", {"tool": rest[1], "args": _kv(rest[2:])}
+    elif what == "state" and rest:
+        method, path, body = "GET", f"/v1/control/{rest[0]}/state", None
+    elif what == "pause" and rest and rest[0] in ("on", "off"):
+        method, path, body = "POST", "/v1/control/pause", {"paused": rest[0] == "on"}
+    else:
+        print("usage: ctl health | cmd <command> [args..] | act <bot> <tool> [k=v..] | state <bot> | pause on|off")
+        return 2
+    headers = {"Content-Type": "application/json"}
+    tok = os.environ.get(args.token_env) if args.token_env else None
+    if tok:
+        headers["X-GMAI-Token"] = tok
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            out = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        out = json.loads(e.read() or b"{}")
+    except OSError as e:
+        print(f"daemon unreachable at {base}: {e}")
+        return 1
+    if what == "state" and out.get("ok"):
+        print(out["summary"])
+    else:
+        print(json.dumps(out, indent=2))
+    return 0 if out.get("ok") else 1
+
+
+def _mcp(args) -> int:
+    from .mcp_server import MCPServer
+
+    token = os.environ.get(args.token_env) if args.token_env else None
+    MCPServer(args.bot, args.url, token).serve()
+    return 0
+
+
+def main(argv=None) -> int:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("-v", "--verbose", action="store_true", help="debug logging (prints every prompt)")
+    common.add_argument("--log-file", help="also append logs to this file")
+    ap = argparse.ArgumentParser(prog="python -m daemon", description="gmod-agents LLM daemon")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("run", "check"):
+        sp = sub.add_parser(name, parents=[common])
+        sp.add_argument("--config", default="config/gmai.json")
+        sp.add_argument("--force-provider", help="use this provider for every bot (e.g. mock)")
+        if name == "run":
+            sp.add_argument("--host", help="listen address, overrides config (e.g. a LAN/VPN address when GMod blocks loopback)")
+            sp.add_argument("--port", type=int)
+            sp.add_argument("--seed", type=int, help="seed RNGs (reproducible mock runs)")
+    mp = sub.add_parser("mcp", parents=[common], help="MCP stdio server driving one bot through a running daemon")
+    mp.add_argument("--bot", required=True)
+    mp.add_argument("--url", default="http://127.0.0.1:27099")
+    mp.add_argument("--token-env", help="env var NAME holding the daemon token")
+    cp = sub.add_parser("ctl", parents=[common], help="talk to a running daemon: health | cmd | act | state | pause")
+    cp.add_argument("what")
+    cp.add_argument("rest", nargs="*")
+    cp.add_argument("--url", default="http://127.0.0.1:27099")
+    cp.add_argument("--token-env", default="GMAI_TOKEN", help="env var NAME holding the daemon token")
+    args = ap.parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        stream=sys.stderr,
+    )
+    if args.log_file:
+        Path(args.log_file).parent.mkdir(parents=True, exist_ok=True)
+        fh = logging.FileHandler(args.log_file, encoding="utf-8")
+        fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        logging.getLogger().addHandler(fh)
+    try:
+        return {"run": _run, "check": _check, "mcp": _mcp, "ctl": _ctl}[args.cmd](args)
+    except ConfigError as e:
+        print(f"config error: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

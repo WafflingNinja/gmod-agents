@@ -1,0 +1,142 @@
+{
+  "_comment": "gmod-agents config. API keys are NEVER stored here: api_key_env is the NAME of an environment variable. Run with --force-provider mock to test with no keys.",
+  "server": {
+    "host": "127.0.0.1",
+    "port": 27099,
+    "token_env": "GMAI_TOKEN"
+  },
+  "limits": {
+    "global_calls_per_minute": 90
+  },
+  "data_dir": "../data",
+  "base_prompt": "personalities/_base.md",
+  "blocklist": "blocklist.txt",
+  "providers": {
+    "haiku": {
+      "_comment": "Claude Haiku through an OpenAI-compatible gateway. Set base_url and model to what your gateway documents.",
+      "type": "openai",
+      "base_url": "https://YOUR-GATEWAY.example/v1",
+      "model": "claude-haiku-5-5",
+      "api_key_env": "GATEWAY_API_KEY",
+      "timeout": 20
+    },
+    "deepseek": {
+      "type": "openai",
+      "base_url": "https://api.deepseek.com/v1",
+      "model": "deepseek-chat",
+      "api_key_env": "DEEPSEEK_API_KEY",
+      "timeout": 25
+    },
+    "local": {
+      "_comment": "Local llama.cpp / llama-server (OpenAI-compatible, start it with --jinja for tool calling). No key needed.",
+      "type": "openai",
+      "base_url": "http://127.0.0.1:8080/v1",
+      "model": "local",
+      "api_key_env": null,
+      "timeout": 40
+    },
+    "mock": {
+      "type": "mock"
+    },
+    "external": {
+      "type": "external"
+    },
+    "hy4": {
+      "type": "opencode",
+      "model": "opencode/hy4-flash-free",
+      "timeout": 45
+    },
+    "haiku_cli": {
+      "type": "claude",
+      "model": "claude-haiku-5-5",
+      "effort": "low",
+      "timeout": 30
+    }
+  },
+  "defaults": {
+    "think_interval": 2.5,
+    "idle_interval": 9,
+    "min_think_gap": 1.2,
+    "max_calls_per_minute": 20,
+    "max_tokens": 220,
+    "max_tokens_per_hour": 80000,
+    "temperature": 0.8,
+    "provoke_cooldown": 180
+  },
+  "bots": [
+    {
+      "id": "alex",
+      "name": "alex",
+      "aliases": [
+        "al"
+      ],
+      "personality": "personalities/chill_builder.md",
+      "provider": "haiku",
+      "player_model": "male07",
+      "player_color": [
+        0.2,
+        0.55,
+        1.0
+      ],
+      "typing_cps": 6.0,
+      "temper": 0.8,
+      "chattiness": 0.4,
+      "aim_skill": 0.45
+    },
+    {
+      "id": "mira",
+      "name": "mira",
+      "personality": "personalities/joker.md",
+      "provider": "haiku",
+      "player_model": "female04",
+      "player_color": [
+        1.0,
+        0.35,
+        0.7
+      ],
+      "typing_cps": 9.0,
+      "temper": 1.2,
+      "chattiness": 0.8,
+      "aim_skill": 0.35
+    },
+    {
+      "id": "dez",
+      "name": "Dez",
+      "aliases": [
+        "dezzy"
+      ],
+      "personality": "personalities/competitive.md",
+      "provider": "deepseek",
+      "player_model": "male03",
+      "player_color": [
+        0.9,
+        0.15,
+        0.1
+      ],
+      "typing_cps": 8.0,
+      "temper": 1.5,
+      "provoke_cooldown": 240,
+      "chattiness": 0.5,
+      "aim_skill": 0.75
+    },
+    {
+      "id": "toby",
+      "name": "toby",
+      "personality": "personalities/quiet_helper.md",
+      "provider": "local",
+      "player_model": "male09",
+      "player_color": [
+        0.3,
+        0.9,
+        0.4
+      ],
+      "typing_cps": 5.0,
+      "temper": 0.6,
+      "provoke_cooldown": 90,
+      "chattiness": 0.25,
+      "aim_skill": 0.3,
+      "think_interval": 4,
+      "idle_interval": 15
+    }
+  ]
+}
