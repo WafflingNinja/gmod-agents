@@ -51,7 +51,7 @@ GMAI.WEAPONS = {
 	crowbar = "weapon_crowbar", stunstick = "weapon_stunstick", pistol = "weapon_pistol",
 	["357"] = "weapon_357", smg = "weapon_smg1", ar2 = "weapon_ar2", shotgun = "weapon_shotgun",
 	crossbow = "weapon_crossbow", rpg = "weapon_rpg", grenade = "weapon_frag", slam = "weapon_slam",
-	fists = "weapon_fists", gravgun = "weapon_physcannon",
+	fists = "weapon_fists", gravgun = "weapon_physcannon", ak47 = "m9k_ak47",
 }
 GMAI.WEAPON_SHORT = {}
 for k, v in pairs(GMAI.WEAPONS) do GMAI.WEAPON_SHORT[v] = k end
@@ -60,13 +60,14 @@ GMAI.AMMO = {
 	weapon_pistol = { "Pistol", 72 }, weapon_357 = { "357", 18 }, weapon_smg1 = { "SMG1", 135 },
 	weapon_ar2 = { "AR2", 90 }, weapon_shotgun = { "Buckshot", 30 }, weapon_crossbow = { "XBowBolt", 10 },
 	weapon_rpg = { "RPG_Round", 3 }, weapon_frag = { "Grenade", 3 }, weapon_slam = { "slam", 3 },
+	m9k_ak47 = { "ar2", 120 },
 }
 
 -- melee range or preferred fighting distance per weapon
 GMAI.WEAPON_RANGE = {
 	weapon_crowbar = 60, weapon_stunstick = 60, weapon_fists = 50,
 	weapon_shotgun = 250, weapon_pistol = 500, weapon_357 = 700, weapon_smg1 = 450,
-	weapon_ar2 = 650, weapon_crossbow = 1200, weapon_rpg = 900, weapon_frag = 500,
+	weapon_ar2 = 650, weapon_crossbow = 1200, weapon_rpg = 900, weapon_frag = 500, m9k_ak47 = 650,
 }
 
 GMAI.PROPS = {

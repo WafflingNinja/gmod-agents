@@ -157,3 +157,45 @@ def test_ctl_cli(running, capsys):
     assert "Your props" in capsys.readouterr().out
     assert main(["ctl", "pause", "on", *url]) == 0 and d.paused
     assert main(["ctl", "bogus", *url]) == 2
+
+
+def test_run_refuses_nonloopback_without_token(make_cfg, monkeypatch, capsys):
+    import daemon.__main__ as M
+    monkeypatch.setattr(M, "load_config", lambda *a, **k: make_cfg())
+    assert M.main(["run", "--host", "0.0.0.0", "--port", "0"]) == 2
+    assert "token" in capsys.readouterr().err
+
+
+def test_run_port_in_use_exits_2(make_cfg, monkeypatch, capsys):
+    import socket
+    import daemon.__main__ as M
+    monkeypatch.setattr(M, "load_config", lambda *a, **k: make_cfg())
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        assert M.main(["run", "--port", str(s.getsockname()[1])]) == 2
+    assert "cannot listen" in capsys.readouterr().err
+
+
+def test_ctl_tolerates_non_json_error_body(monkeypatch, capsys):
+    import http.server
+    from daemon.__main__ import main
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(502)
+            self.send_header("Content-Length", "6")
+            self.end_headers()
+            self.wfile.write(b"oops!!")
+
+        def log_message(self, *a):
+            pass
+
+    httpd = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        assert main(["ctl", "health", "--url", f"http://127.0.0.1:{httpd.server_address[1]}"]) == 1
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    assert "502" in capsys.readouterr().out

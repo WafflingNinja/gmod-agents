@@ -11,6 +11,8 @@ Start with: `gmai_status` in the GMod console, `curl -s localhost:27099/v1/healt
 | `provider error: ... cannot run CLI` | `opencode` / `claude` not on the daemon's PATH | Install it or start the daemon from a shell where it is on PATH |
 | Bot dead and never comes back | respawn timer not running (addon error) | The addon respawns dead bots after ~3 s; check console.log for `[gmai]`/Lua errors |
 | `HTTP 401` | token mismatch | Same value in the `GMAI_TOKEN` env var (or whatever `token_env` names) and `gmai_token` |
+| Daemon exits: `refusing to listen on ... without a token` | non-loopback `--host`/`server.host` with no token (or `token_env` names an empty variable) | Export the token variable named by `server.token_env`, or bind to 127.0.0.1 |
+| `HTTP 403` / `HTTP 415` from the daemon | `Origin` or foreign `Host` header, or POST without `Content-Type: application/json` | Browsers/proxies are blocked on purpose; use the addon, `ctl` or `mcp` clients, and point `--url` at the address the daemon listens on |
 | `gmai_add`: "no roster yet" | hello not done | `gmai_status`, then `gmai_reconnect` |
 | `gmai_add`: "bots need a multiplayer game" | single player | Start a game with max players >= 2 (`+maxplayers 8`) |
 | `gmai_add`: "server is full" | slots used | More max players |

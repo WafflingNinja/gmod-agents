@@ -2,6 +2,15 @@
 
 from __future__ import annotations
 
+import re
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
+
+
+def clean_text(s, limit: int = 200) -> str:
+    """Untrusted text (names, chat) -> one line, no control characters, capped."""
+    return _CONTROL.sub(" ", str(s)).strip()[:limit]
+
 
 def _fmt_task(task: dict | None) -> str:
     if not task or task.get("type") in (None, "", "idle"):
@@ -37,7 +46,7 @@ def describe_self(st: dict) -> str:
 def describe_nearby(st: dict, limit: int = 6) -> list[str]:
     out = []
     for n in (st.get("nearby") or [])[:limit]:
-        s = f"{n.get('name', '?')}"
+        s = clean_text(n.get("name", "?"))
         if n.get("bot"):
             s += " (bot friend)"
         if n.get("kind") == "npc":
@@ -71,20 +80,20 @@ def describe_event(ev: dict, me: str) -> str | None:
     t = ev.get("type")
     if t == "chat":
         prefix = "(team) " if ev.get("team") else ""
-        return f"{prefix}{ev.get('from')}: {ev.get('text')}"
+        return f"{prefix}{clean_text(ev.get('from'))}: {clean_text(ev.get('text'))}"
     if t == "death":
         v, a = ev.get("victim"), ev.get("attacker")
-        v = "YOU" if v == me else v
-        a = "YOU" if a == me else a
+        v = "YOU" if v == me else clean_text(v)
+        a = "YOU" if a == me else clean_text(a or "")
         if not a or a == v:
             return f"* {v} died"
-        return f"* {a} killed {v}" + (f" with {ev['weapon']}" if ev.get("weapon") else "")
+        return f"* {a} killed {v}" + (f" with {clean_text(ev['weapon'])}" if ev.get("weapon") else "")
     if t == "hurt":
-        return f"* {ev.get('attacker') or 'something'} hurt you for {ev.get('damage', '?')}"
+        return f"* {clean_text(ev.get('attacker') or 'something')} hurt you for {ev.get('damage', '?')}"
     if t == "join":
-        return f"* {ev.get('name')} joined the server"
+        return f"* {clean_text(ev.get('name'))} joined the server"
     if t == "leave":
-        return f"* {ev.get('name')} left the server"
+        return f"* {clean_text(ev.get('name'))} left the server"
     if t == "spawned":
         return "* you (re)spawned"
     return None
@@ -107,7 +116,7 @@ def build_user_message(
     my_recent: list[str],
 ) -> str:
     L = []
-    L.append(f"Map {world.get('map', '?')}. Online: {', '.join(world.get('online', [])) or 'just you'}.")
+    L.append(f"Map {world.get('map', '?')}. Online: {', '.join(clean_text(n) for n in world.get('online', [])) or 'just you'}.")
     if state:
         L.append(describe_self(state))
         near = describe_nearby(state)
@@ -119,13 +128,13 @@ def build_user_message(
     else:
         L.append("You are not spawned in the game yet.")
     if mood_lines:
-        L.append("Attitude: " + " ".join(mood_lines))
+        L.append("Attitude: " + " ".join(clean_text(m, 300) for m in mood_lines))
     else:
         L.append("Attitude: friendly to everyone.")
     if memory_lines:
-        L.append("Memory: " + " | ".join(memory_lines))
+        L.append("Memory: " + " | ".join(clean_text(m, 800) for m in memory_lines))
     if old_chat:
-        L.append("Earlier chat:\n" + "\n".join(old_chat))
+        L.append("Earlier chat:\n" + "\n".join(clean_text(c) for c in old_chat))
     if my_recent:
         L.append("Your recent actions: " + "; ".join(my_recent))
     if results:

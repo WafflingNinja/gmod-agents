@@ -4,7 +4,10 @@ control API)."""
 
 from __future__ import annotations
 
+import atexit
 import json
+import os
+import shutil
 import subprocess
 import tempfile
 import logging
@@ -45,9 +48,15 @@ def _loads_args(raw) -> dict:
 def parse_openai_response(data: dict) -> Completion:
     """Extract tool calls / text / usage from a chat.completions response."""
     try:
-        msg = data["choices"][0]["message"]
-    except (KeyError, IndexError, TypeError) as e:
+        return _parse_openai_response(data)
+    except ProviderError:
+        raise
+    except Exception as e:  # a 200 body can have any shape
         raise ProviderError(f"malformed response: {str(data)[:200]}") from e
+
+
+def _parse_openai_response(data: dict) -> Completion:
+    msg = data["choices"][0]["message"]
     usage = data.get("usage") or {}
     tokens = int(usage.get("total_tokens") or (usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)) or 0)
     calls = []
@@ -88,6 +97,19 @@ class Provider:
     def complete(self, messages: list[dict], tools: list[dict], max_tokens: int, temperature: float) -> Completion:
         raise NotImplementedError
 
+    def close(self) -> None:
+        pass
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect could forward the Authorization header to another host: surface it as an HTTPError instead."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
 
 class OpenAIProvider(Provider):
     def __init__(self, cfg: ProviderConfig):
@@ -113,8 +135,11 @@ class OpenAIProvider(Provider):
             data=json.dumps(body).encode(), headers=headers, method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.cfg.timeout) as r:
+            with _OPENER.open(req, timeout=self.cfg.timeout) as r:
                 data = json.loads(r.read().decode("utf-8", "replace"))
+            return parse_openai_response(data)
+        except ProviderError:
+            raise
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:300]
             raise ProviderError(f"HTTP {e.code} from {self.cfg.name}: {detail}") from e
@@ -122,7 +147,8 @@ class OpenAIProvider(Provider):
             raise ProviderError(f"{self.cfg.name} unreachable: {e}") from e
         except json.JSONDecodeError as e:
             raise ProviderError(f"{self.cfg.name} returned non-JSON") from e
-        return parse_openai_response(data)
+        except Exception as e:  # http.client.HTTPException (IncompleteRead...) and anything else
+            raise ProviderError(f"{self.cfg.name} request failed: {e!r}") from e
 
 
 def _cli_prompt(messages, tools) -> str:
@@ -140,7 +166,22 @@ class CLIProvider(Provider):
 
     def __init__(self, cfg: ProviderConfig):
         self.cfg = cfg
-        self.cwd = tempfile.mkdtemp(prefix="gmai-cli-")
+        self._cwd: str | None = None
+
+    @property
+    def cwd(self) -> str:
+        if self._cwd is None:
+            self._cwd = tempfile.mkdtemp(prefix="gmai-cli-")
+            atexit.register(self.close)
+        return self._cwd
+
+    def close(self) -> None:
+        if self._cwd:
+            shutil.rmtree(self._cwd, ignore_errors=True)
+            self._cwd = None
+
+    def env(self) -> dict | None:
+        return None  # inherit
 
     def command(self, prompt: str) -> list:
         raise NotImplementedError
@@ -151,9 +192,13 @@ class CLIProvider(Provider):
 
     def complete(self, messages, tools, max_tokens, temperature) -> Completion:
         prompt = _cli_prompt(messages, tools)
+        cmd = self.command(prompt)
+        exe = shutil.which(cmd[0])
+        if not exe:
+            raise ProviderError(f"{self.cfg.name}: '{cmd[0]}' not found on PATH")
         try:
-            r = subprocess.run(self.command(prompt), cwd=self.cwd, capture_output=True, text=True,
-                               timeout=self.cfg.timeout, stdin=subprocess.DEVNULL)
+            r = subprocess.run([exe, *cmd[1:]], cwd=self.cwd, capture_output=True, encoding="utf-8", errors="replace",
+                               timeout=self.cfg.timeout, stdin=subprocess.DEVNULL, env=self.env())
         except subprocess.TimeoutExpired as e:
             raise ProviderError(f"{self.cfg.name} timed out after {self.cfg.timeout}s") from e
         except OSError as e:
@@ -179,16 +224,25 @@ class ClaudeCLIProvider(CLIProvider):
 
     def command(self, prompt):
         cmd = ["claude", "-p", "--model", self.cfg.model, "--tools", "", "--no-session-persistence",
-               "--setting-sources", "", "--output-format", "json"]
+               "--setting-sources", "", "--strict-mcp-config", "--output-format", "json"]
         if self.cfg.effort:
             cmd += ["--effort", self.cfg.effort]
         return cmd + [prompt]
+
+    def env(self):
+        """Keep the CLI's own login (ANTHROPIC_/CLAUDE_) but not unrelated API keys/tokens."""
+        return {k: v for k, v in os.environ.items()
+                if k.startswith(("ANTHROPIC_", "CLAUDE_")) or not any(w in k.upper() for w in ("KEY", "TOKEN", "SECRET"))}
 
     def parse(self, stdout):
         try:
             data = json.loads(stdout)
         except json.JSONDecodeError as e:
             raise ProviderError(f"{self.cfg.name} returned non-JSON") from e
+        if not isinstance(data, dict):
+            raise ProviderError(f"{self.cfg.name} returned unexpected JSON")
+        if data.get("is_error"):
+            raise ProviderError(f"{self.cfg.name}: CLI error: {str(data.get('result'))[:200]}")
         u = data.get("usage") or {}
         tokens = sum(int(u.get(k) or 0) for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens"))
         return str(data.get("result") or ""), tokens

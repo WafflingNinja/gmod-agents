@@ -2,8 +2,24 @@
 
 from daemon.brain import Bot
 from daemon.pacing import RateLimiter
+from daemon.providers import Completion, ProviderError
 
 from conftest import bot_state
+
+
+class _FakeProvider:
+    """Stand-in provider that either raises ProviderError or returns a jump call."""
+
+    def __init__(self, fail: bool = False):
+        self.fail = fail
+        self.calls = 0
+        self.name = "fake-failing" if fail else "fake-working"
+
+    def complete(self, messages, tools, max_tokens, temperature) -> Completion:
+        self.calls += 1
+        if self.fail:
+            raise ProviderError("simulated outage")
+        return Completion(calls=[("jump", {"times": 2})], text="", tokens=5)
 
 
 def make_bot(cfg, clock, seed=7):
@@ -172,3 +188,54 @@ def test_bot_chat_does_not_force_replies(make_cfg, clock):
     bot.think()
     bot.on_event({"type": "chat", "from": "mira", "text": "alex lol", "from_bot": True}, clock())
     assert bot.urgent_at is None
+
+
+def test_provider_failover_moves_to_next_provider(make_cfg, clock):
+    cfg = make_cfg(
+        defaults={"min_think_gap": 0, "idle_interval": 60},
+        providers={
+            "mock": {"type": "mock"},
+            "groq": {"type": "openai", "base_url": "http://127.0.0.1:1/v1", "model": "m", "api_key_env": "GROQ_API_KEY"},
+            "gemini": {"type": "openai", "base_url": "http://127.0.0.1:1/v1", "model": "m", "api_key_env": "GEMINI_API_KEY"},
+        },
+        bots=[{"id": "alex", "name": "alex", "personality": "p.md", "provider": "groq", "failover": ["gemini"]}],
+    )
+    failing, working = _FakeProvider(fail=True), _FakeProvider()
+    bot = make_bot(cfg, clock)
+    join(bot, clock)
+    bot.provider_chain = [failing, working]
+    bot.provider_index = 0
+    bot.provider = failing
+
+    bot.think()
+    assert bot.provider is working
+    assert bot.consecutive_errors == 0
+    assert bot.last_error == "simulated outage"
+    assert working.calls == 0  # switched, not yet invoked
+
+    clock.advance(1.5)
+    bot.backoff_until = clock() - 1
+    bot.urgent_at = clock()
+    bot.think()
+    assert working.calls == 1
+    assert bot.provider is working
+
+
+def test_provider_chain_exhaustion_backs_off(make_cfg, clock):
+    cfg = make_cfg(
+        defaults={"min_think_gap": 0, "idle_interval": 60},
+        providers={"mock": {"type": "mock"}, "groq": {"type": "openai", "base_url": "http://127.0.0.1:1/v1", "model": "m"}},
+        bots=[{"id": "alex", "name": "alex", "personality": "p.md", "provider": "groq"}],
+    )
+    failing = _FakeProvider(fail=True)
+    bot = make_bot(cfg, clock)
+    join(bot, clock)
+    bot.provider_chain = [failing]
+    bot.provider_index = 0
+    bot.provider = failing
+
+    bot.think()
+    assert bot.provider is failing
+    assert bot.consecutive_errors == 1
+    assert bot.last_error == "simulated outage"
+    assert bot.backoff_until > clock()

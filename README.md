@@ -41,8 +41,8 @@ The manual way (full guide in [docs/SETUP.md](docs/SETUP.md)):
 
 ```sh
 ln -s "$PWD/addon/gmod_agents" "<gmod>/garrysmod/addons/gmod_agents"
-python3 -m daemon check --force-provider mock
-python3 -m daemon run --force-provider mock --log-file data/daemon.log
+python3 -m daemon check
+python3 -m daemon run --log-file data/daemon.log
 ```
 
 Steam launch options for Garry's Mod: `-allowlocalhttp -condebug`. Start a multiplayer game on `gm_construct`, open the console and type:
@@ -52,7 +52,7 @@ gmai_status
 gmai_add alex
 ```
 
-Then say `alex follow me` in chat. To use real models, set the API key environment variables named in `config/gmai.json` and drop `--force-provider`.
+Then say `alex follow me` in chat. All bots ship on the offline `mock` provider, so no keys are needed. For real models, set the API key environment variable named in `config/gmai.json` and either change a bot's `provider` there or run with `--force-provider NAME`.
 
 ## Providers
 

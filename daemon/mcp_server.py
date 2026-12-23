@@ -16,6 +16,8 @@ from . import VERSION
 from .tools import mcp_tools
 
 PROTOCOL_VERSION = "2024-11-05"
+# the daemon is loopback/LAN: never route it through an http_proxy from the environment
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 GET_STATE_TOOL = {
     "name": "get_state",
@@ -35,7 +37,7 @@ class MCPServer:
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=10) as r:
+            with _OPENER.open(req, timeout=10) as r:
                 return json.loads(r.read())
         except urllib.error.HTTPError as e:
             try:

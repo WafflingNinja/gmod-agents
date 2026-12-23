@@ -37,6 +37,8 @@ class Bot:
         self.next_id = next_id
         self.rng = random.Random(seed)
         self.provider = make_provider(cfg.provider, seed)
+        self.provider_chain = [self.provider] + [make_provider(p, seed) for p in cfg.failovers]
+        self.provider_index = 0
         self.mood = MoodBook(cfg.temper, cfg.provoke_cooldown)
         self.memory = Memory(dcfg.data_dir / f"{cfg.id}.json")
         self.limiter = RateLimiter(cfg.max_calls_per_minute)
@@ -66,6 +68,7 @@ class Bot:
         self.last_save = clock()
         self.stats = {"calls": 0, "errors": 0, "tokens": 0, "blocked_says": 0, "rate_limited": 0}
         self.last_error: str | None = None
+        self.consecutive_errors = 0
 
     # ---------- identity ----------
     @property
@@ -182,6 +185,19 @@ class Bot:
     def system_prompt(self) -> str:
         return f"{self.dcfg.base_prompt}\n\n{self.cfg.personality_text}\n\nYour in-game name: {self.name}"
 
+    def _try_next_provider(self) -> bool:
+        """Move to the next provider in the failover chain if one remains.
+
+        Returns True when a failover happened (caller should back off briefly and
+        retry with the new provider), False when the chain is exhausted.
+        """
+        if self.provider_index + 1 < len(self.provider_chain):
+            self.provider_index += 1
+            self.provider = self.provider_chain[self.provider_index]
+            self.consecutive_errors = 0
+            return True
+        return False
+
     def user_message(self, events: list[dict], results: list[dict], now: float) -> str:
         present = [n for n in self.world.get("online", []) if n != self.name]
         return build_user_message(
@@ -211,13 +227,20 @@ class Bot:
         try:
             comp = self.provider.complete(msgs, T.openai_tools(), self.cfg.max_tokens, self.cfg.temperature)
         except ProviderError as e:
-            self._queue("thinking", {"on": False}, self.clock())
             self.stats["errors"] += 1
             self.last_error = str(e)
-            self.backoff_until = self.clock() + min(30.0, 2.0 * (1 + self.stats["errors"] % 5))
+            if self._try_next_provider():
+                log.warning("[%s] provider %s failed (%s); failing over to %s",
+                            self.cfg.id, self.provider.name, e, self.provider.name)
+                self.backoff_until = self.clock() + 1.0
+                return
+            self.consecutive_errors += 1
+            self.backoff_until = self.clock() + min(30.0, 2.0 * (1 + self.consecutive_errors))
             log.warning("[%s] provider error: %s", self.cfg.id, e)
             return
-        self._queue("thinking", {"on": False}, self.clock())
+        finally:
+            self._queue("thinking", {"on": False}, self.clock())
+        self.consecutive_errors = 0
         # Only consume what was in the prompt; anything newer stays for next turn.
         with self.lock:
             self.new_events = self.new_events[len(pending_events):]
@@ -313,16 +336,18 @@ class Bot:
             try:
                 if self.should_think(self.clock()):
                     self.think()
+                if self.clock() - self.last_save > 30:
+                    self.last_save = self.clock()
+                    with self.lock:  # event handlers mutate memory under this lock
+                        self.memory.save()
             except Exception:  # keep the bot alive no matter what
                 self.stats["errors"] += 1
                 log.exception("[%s] think crashed", self.cfg.id)
                 self.backoff_until = self.clock() + 5
-            if self.clock() - self.last_save > 30:
-                self.memory.save()
-                self.last_save = self.clock()
             self.wake.wait(0.05)
             self.wake.clear()
-        self.memory.save()
+        with self.lock:
+            self.memory.save()
 
     def start(self) -> None:
         self.thread = threading.Thread(target=self.run, name=f"bot-{self.cfg.id}", daemon=True)
@@ -333,3 +358,5 @@ class Bot:
         self.wake.set()
         if self.thread:
             self.thread.join(timeout=5)
+        if self.provider:
+            self.provider.close()

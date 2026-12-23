@@ -12,18 +12,24 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import VERSION
 from .brain import Bot
-from .config import Config
+from .config import Config, ConfigError
 from .pacing import RateLimiter
 
 log = logging.getLogger("gmai.server")
 
 MAX_BODY = 1_000_000
+LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
+CLOSE_ON = (400, 401, 403, 404, 413, 415)  # request body may be unread: drop the connection
 POLL_INTERVAL = 0.3
 MAX_EVENTS_PER_SYNC = 200
 ADMIN_COMMANDS = {"add", "remove", "list", "status", "do", "stopall", "cleanup", "fakechat", "killswitch", "enable"}
 
 
 class ProtocolError(ValueError):
+    pass
+
+
+class BodyTooLarge(ProtocolError):
     pass
 
 
@@ -110,7 +116,7 @@ class Daemon:
         with self._cmd_lock:
             commands, self.commands = self.commands, []
         for c in commands:
-            log.info("-> command %s %s", c["command"], " ".join(c["args"]))
+            log.info("-> command %s", json.dumps(c))
         return {"ok": True, "paused": self.paused, "actions": actions, "commands": commands}
 
     def control_act(self, bot_id: str, body: dict) -> dict:
@@ -189,15 +195,20 @@ def make_handler(daemon: Daemon):
     class Handler(BaseHTTPRequestHandler):
         server_version = "gmai/" + VERSION
         protocol_version = "HTTP/1.1"
+        timeout = 10  # idle/slow clients must not pin a thread forever
 
         def log_message(self, fmt, *args):  # route through logging, quiet by default
             log.debug("%s %s", self.address_string(), fmt % args)
 
         def _send(self, code: int, obj: dict) -> None:
             data = json.dumps(obj).encode()
+            if code in CLOSE_ON:
+                self.close_connection = True
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
+            if self.close_connection:
+                self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(data)
 
@@ -209,9 +220,14 @@ def make_handler(daemon: Daemon):
             return hmac.compare_digest(got.encode(), tok.encode())
 
         def _body(self) -> dict:
-            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError as e:
+                raise ProtocolError("bad Content-Length") from e
+            if n < 0:
+                raise ProtocolError("bad Content-Length")
             if n > MAX_BODY:
-                raise ProtocolError("body too large")
+                raise BodyTooLarge("body too large")
             raw = self.rfile.read(n) if n else b"{}"
             try:
                 val = json.loads(raw.decode("utf-8", "replace") or "{}")
@@ -223,9 +239,26 @@ def make_handler(daemon: Daemon):
                 raise ProtocolError("body must be a JSON object")
             return val
 
+        def _host_ok(self) -> bool:
+            addr, port = self.server.server_address[:2]
+            if addr not in LOOPBACK_HOSTS:
+                return True  # reachable from elsewhere by any name; the token is the gate
+            return self.headers.get("Host", "") in (f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}")
+
         def _route(self, method: str) -> None:
+            # browsers send Origin on cross-site requests; GMod's HTTP() and the CLI clients never do
+            if "Origin" in self.headers:
+                self._send(403, {"ok": False, "error": "Origin header not allowed"})
+                return
+            if not self._host_ok():  # DNS-rebinding guard
+                self._send(403, {"ok": False, "error": "bad Host header"})
+                return
             if not self._authed():
                 self._send(401, {"ok": False, "error": "bad or missing X-GMAI-Token"})
+                return
+            ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+            if method == "POST" and ctype != "application/json":
+                self._send(415, {"ok": False, "error": "Content-Type must be application/json"})
                 return
             path = self.path.split("?", 1)[0].rstrip("/")
             parts = path.split("/")
@@ -249,6 +282,8 @@ def make_handler(daemon: Daemon):
                         self._send(404, {"ok": False, "error": "not found"})
                 else:
                     self._send(404, {"ok": False, "error": "not found"})
+            except BodyTooLarge as e:
+                self._send(413, {"ok": False, "error": str(e)})
             except ProtocolError as e:
                 self._send(400, {"ok": False, "error": str(e)})
             except Exception as e:  # never kill the server thread
@@ -265,6 +300,10 @@ def make_handler(daemon: Daemon):
 
 
 def serve(daemon: Daemon, host: str, port: int) -> ThreadingHTTPServer:
+    if host not in LOOPBACK_HOSTS and not daemon.cfg.token:
+        raise ConfigError(
+            f"refusing to listen on {host or 'all interfaces'} without a token: set server.token_env in the "
+            "config to an environment variable holding a non-empty secret (see docs/SETUP.md, Security)")
     httpd = ThreadingHTTPServer((host, port), make_handler(daemon))
     httpd.daemon_threads = True
     return httpd

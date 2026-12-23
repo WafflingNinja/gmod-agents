@@ -20,7 +20,7 @@ PROP_KINDS = [
 STRUCTURES = ["wall", "tower", "ramp", "platform", "fort", "stairs", "bridge"]
 WEAPONS = [
     "physgun", "toolgun", "camera", "crowbar", "stunstick", "pistol", "357",
-    "smg", "ar2", "shotgun", "crossbow", "rpg", "grenade", "slam", "fists", "gravgun",
+    "smg", "ar2", "ak47", "shotgun", "crossbow", "rpg", "grenade", "slam", "fists", "gravgun",
 ]
 GESTURES = ["wave", "agree", "disagree", "laugh", "salute", "cheer", "dance", "bow", "becon", "robot", "zombie", "muscle"]
 
@@ -170,6 +170,9 @@ def validate(name: str, args) -> tuple[bool, dict | str]:
             val = val.strip()
             if len(val) < spec.get("minLength", 0):
                 return False, f"{name}.{key} is empty"
+            if name == "say" and key == "text" and val[0] in "!/":
+                # chat-command addons (ULX, DarkRP...) would run it as a command
+                return False, f"{name}.{key} must not start with '!' or '/'"
             val = val[: spec.get("maxLength", 200)]
         clean[key] = val
     return True, clean

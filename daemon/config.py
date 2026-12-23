@@ -11,6 +11,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlparse
 
 
 class ConfigError(ValueError):
@@ -19,6 +20,7 @@ class ConfigError(ValueError):
 
 PROVIDER_TYPES = {"openai", "opencode", "claude", "mock", "external"}
 BOT_ID_RE = re.compile(r"^[a-z0-9_]{1,24}$")
+PLACEHOLDER_HOST_RE = re.compile(r"your-gateway|(^|\.)example(\.|$)")
 
 BOT_DEFAULTS = {
     "aliases": [],
@@ -80,6 +82,7 @@ class BotConfig:
     max_tokens_per_hour: int
     temperature: float
     reply_to_bots: float
+    failovers: list = field(default_factory=list)
 
     def roster_entry(self) -> dict:
         return {
@@ -111,9 +114,33 @@ class Config:
 def _read_text(base: Path, rel: str, what: str) -> str:
     p = (base / rel).resolve()
     try:
-        return p.read_text(encoding="utf-8")
-    except OSError as e:
+        return p.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as e:
         raise ConfigError(f"{what}: cannot read {p}: {e}") from e
+
+
+def _obj(raw: dict, key: str, where: str | None = None) -> dict:
+    v = raw.get(key, {})
+    if not isinstance(v, dict):
+        raise ConfigError(f"{where or key} must be an object")
+    return v
+
+
+def _str(raw: dict, key: str) -> str | None:
+    v = raw.get(key)
+    if v is not None and not isinstance(v, str):
+        raise ConfigError(f"{key} must be a string")
+    return v
+
+
+def _int(v, where: str) -> int:
+    if isinstance(v, bool) or not isinstance(v, int):
+        raise ConfigError(f"{where} must be an integer")
+    return v
+
+
+def _is_placeholder(url: str) -> bool:
+    return bool(PLACEHOLDER_HOST_RE.search((urlparse(url).hostname or "").lower()))
 
 
 def _num(d: dict, key: str, lo: float, hi: float, where: str):
@@ -134,14 +161,23 @@ def _provider(name: str, raw: dict) -> ProviderConfig:
         raise ConfigError(f"{where}.type must be one of {sorted(PROVIDER_TYPES)}")
     if "api_key" in raw:
         raise ConfigError(f"{where}: do not put api_key in config, use api_key_env (an env var NAME)")
+    headers = _obj(raw, "extra_headers", f"{where}.extra_headers")
+    if not all(isinstance(k, str) and isinstance(v, str) for k, v in headers.items()):
+        raise ConfigError(f"{where}.extra_headers must map strings to strings")
+    key_env = raw.get("api_key_env") or None
+    if key_env is not None and not isinstance(key_env, str):
+        raise ConfigError(f"{where}.api_key_env must be an environment variable NAME, not a key")
+    timeout = _num({"timeout": raw.get("timeout", 20.0)}, "timeout", 0, 3600, where)
+    if timeout <= 0:
+        raise ConfigError(f"{where}.timeout must be > 0")
     pc = ProviderConfig(
         name=name,
         type=ptype,
         base_url=str(raw.get("base_url", "")).rstrip("/"),
         model=str(raw.get("model", "")),
-        api_key_env=raw.get("api_key_env") or None,
-        timeout=float(raw.get("timeout", 20.0)),
-        extra_headers=dict(raw.get("extra_headers", {})),
+        api_key_env=key_env,
+        timeout=float(timeout),
+        extra_headers=dict(headers),
         text_as_say=bool(raw.get("text_as_say", True)),
         effort=str(raw.get("effort", "")),
     )
@@ -160,8 +196,8 @@ def _provider(name: str, raw: dict) -> ProviderConfig:
 def load_config(path: str | os.PathLike, force_provider: str | None = None) -> Config:
     path = Path(path).resolve()
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except OSError as e:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError) as e:
         raise ConfigError(f"cannot read config {path}: {e}") from e
     except json.JSONDecodeError as e:
         raise ConfigError(f"config {path} is not valid JSON: {e}") from e
@@ -171,26 +207,26 @@ def load_config(path: str | os.PathLike, force_provider: str | None = None) -> C
 def parse_config(raw: dict, base: Path, force_provider: str | None = None, path: Path | None = None) -> Config:
     if not isinstance(raw, dict):
         raise ConfigError("config root must be an object")
-    server = raw.get("server", {})
-    limits = raw.get("limits", {})
+    server = _obj(raw, "server")
+    limits = _obj(raw, "limits")
 
     token = None
-    token_env = server.get("token_env")
+    token_env = _str(server, "token_env")
     if token_env:
         token = os.environ.get(token_env) or None
 
-    providers = {n: _provider(n, p) for n, p in raw.get("providers", {}).items()}
+    providers = {n: _provider(n, p) for n, p in _obj(raw, "providers").items()}
     providers.setdefault("mock", ProviderConfig(name="mock", type="mock"))
     providers.setdefault("external", ProviderConfig(name="external", type="external"))
     if force_provider is not None and force_provider not in providers:
         raise ConfigError(f"--force-provider {force_provider!r} is not a defined provider")
 
     base_prompt = ""
-    if raw.get("base_prompt"):
+    if _str(raw, "base_prompt"):
         base_prompt = _read_text(base, raw["base_prompt"], "base_prompt")
 
     blocklist = []
-    if raw.get("blocklist"):
+    if _str(raw, "blocklist"):
         text = _read_text(base, raw["blocklist"], "blocklist")
         for line in text.splitlines():
             line = line.strip()
@@ -201,7 +237,7 @@ def parse_config(raw: dict, base: Path, force_provider: str | None = None, path:
                     raise ConfigError(f"blocklist pattern {line!r} invalid: {e}") from e
 
     defaults = dict(BOT_DEFAULTS)
-    defaults.update(raw.get("defaults", {}))
+    defaults.update(_obj(raw, "defaults"))
 
     bots_raw = raw.get("bots")
     if not isinstance(bots_raw, list) or not bots_raw:
@@ -226,17 +262,32 @@ def parse_config(raw: dict, base: Path, force_provider: str | None = None, path:
         seen_ids.add(bid)
         seen_names.add(name.lower())
         pname = force_provider or d.get("provider", "mock")
-        if pname not in providers:
+        if not isinstance(pname, str) or pname not in providers:
             raise ConfigError(f"{where}.provider {pname!r} not defined in providers")
-        if not d.get("personality"):
+        if _is_placeholder(providers[pname].base_url):
+            raise ConfigError(f"{where}.provider {pname!r}: base_url {providers[pname].base_url!r} is still a "
+                              f"placeholder; set providers.{pname}.base_url to your real endpoint or use another provider")
+        if not d.get("personality") or not isinstance(d["personality"], str):
             raise ConfigError(f"{where}.personality (file path) is required")
+        aliases = d["aliases"]
+        if not (isinstance(aliases, list) and all(isinstance(a, str) and a.strip() for a in aliases)):
+            raise ConfigError(f"{where}.aliases must be a list of non-empty strings")
+        failover_names = d.get("failover", [])
+        if not isinstance(failover_names, list) or not all(isinstance(n, str) and n.strip() for n in failover_names):
+            raise ConfigError(f"{where}.failover must be a list of provider names")
+        failovers = []
+        for n in failover_names:
+            n = n.strip()
+            if n not in providers:
+                raise ConfigError(f"{where}.failover {n!r} is not defined in providers")
+            failovers.append(providers[n])
         personality = _read_text(base, d["personality"], f"{where}.personality")
         color = d["player_color"]
         if not (isinstance(color, list) and len(color) == 3 and all(isinstance(c, (int, float)) and 0 <= c <= 1 for c in color)):
             raise ConfigError(f"{where}.player_color must be [r,g,b] with 0..1 floats")
         bots.append(BotConfig(
             id=bid, name=name, personality_text=personality, provider=providers[pname],
-            aliases=[str(a).lower() for a in d["aliases"]],
+            aliases=[a.strip().lower() for a in aliases],
             player_model=str(d["player_model"]), player_color=color,
             typing_cps=_num(d, "typing_cps", 1, 40, where),
             temper=_num(d, "temper", 0.1, 5, where),
@@ -251,14 +302,15 @@ def parse_config(raw: dict, base: Path, force_provider: str | None = None, path:
             max_tokens_per_hour=int(_num(d, "max_tokens_per_hour", 100, 10**8, where)),
             temperature=_num(d, "temperature", 0, 2, where),
             reply_to_bots=_num(d, "reply_to_bots", 0, 1, where),
+            failovers=failovers,
         ))
 
     return Config(
         host=str(server.get("host", "127.0.0.1")),
-        port=int(server.get("port", 27099)),
+        port=_int(server.get("port", 27099), "server.port"),
         token=token,
-        data_dir=(base / raw.get("data_dir", "../data")).resolve(),
-        global_calls_per_minute=int(limits.get("global_calls_per_minute", 90)),
+        data_dir=(base / (_str(raw, "data_dir") or "../data")).resolve(),
+        global_calls_per_minute=_int(limits.get("global_calls_per_minute", 90), "limits.global_calls_per_minute"),
         blocklist=blocklist,
         base_prompt=base_prompt,
         providers=providers,

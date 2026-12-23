@@ -156,6 +156,7 @@ def _fake_run(monkeypatch, stdout="", returncode=0, exc=None):
         return subprocess.CompletedProcess(cmd, returncode, stdout=stdout, stderr="boom")
 
     monkeypatch.setattr(providers.subprocess, "run", run)
+    monkeypatch.setattr(providers.shutil, "which", lambda name: "/usr/bin/" + name)
     return seen
 
 
@@ -167,7 +168,7 @@ def test_claude_cli_parses_json_result(monkeypatch):
     c = p.complete(MSGS, openai_tools(), 100, 0.5)
     assert c.calls == [("say", {"text": "hey"})] and c.tokens == 57
     cmd = seen["cmd"]
-    assert cmd[:2] == ["claude", "-p"] and "--tools" in cmd and cmd[cmd.index("--effort") + 1] == "low"
+    assert cmd[:2] == ["/usr/bin/claude", "-p"] and "--tools" in cmd and cmd[cmd.index("--effort") + 1] == "low"
     assert "Bob: hi" in cmd[-1] and "say" in cmd[-1]  # tools described in the prompt
     assert seen["kw"]["cwd"] == p.cwd and seen["kw"]["timeout"] == 9
 

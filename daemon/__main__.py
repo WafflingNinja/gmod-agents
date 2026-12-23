@@ -13,12 +13,39 @@ from pathlib import Path
 from .config import ConfigError, load_config
 
 
+KEYS_FILE = Path.home() / ".config" / "gmai" / "keys.env"
+
+
+def _load_keys_file() -> None:
+    """Load ~/.config/gmai/keys.env into os.environ so provider api_key_env vars resolve.
+
+    Vars already set in the environment win; nothing from the file is ever logged.
+    """
+    if not KEYS_FILE.is_file():
+        return
+    for line in KEYS_FILE.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, _, v = line.partition("=")
+        k = k.strip()
+        if k and k not in os.environ:
+            os.environ[k] = v.strip()
+
+
 def _run(args) -> int:
     from .server import Daemon, serve
 
+    _load_keys_file()
     cfg = load_config(args.config, force_provider=args.force_provider)
     daemon = Daemon(cfg, seed=args.seed)
-    httpd = serve(daemon, args.host or cfg.host, args.port or cfg.port)
+    bind = (args.host or cfg.host, args.port or cfg.port)
+    try:
+        httpd = serve(daemon, *bind)
+    except OSError as e:
+        print(f"cannot listen on {bind[0]}:{bind[1]}: {e} (is another daemon already running? try --port)",
+              file=sys.stderr)
+        return 2
     host, port = httpd.server_address[:2]
     logging.info("gmai daemon on http://%s:%s  bots=%s", host, port,
                  ", ".join(f"{b.id}({b.provider.name})" for b in cfg.bots))
@@ -30,14 +57,17 @@ def _run(args) -> int:
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
     t.start()
-    stop.wait()
+    while not stop.wait(0.5):  # a bare wait() is not interruptible by Ctrl+C on Windows
+        pass
     logging.info("shutting down")
     httpd.shutdown()
+    httpd.server_close()
     daemon.stop()
     return 0
 
 
 def _check(args) -> int:
+    _load_keys_file()
     cfg = load_config(args.config, force_provider=args.force_provider)
     bad = 0
     print(f"config OK: {len(cfg.bots)} bots, listen {cfg.host}:{cfg.port}, data_dir {cfg.data_dir}")
@@ -99,7 +129,12 @@ def _ctl(args) -> int:
         with urllib.request.urlopen(req, timeout=10) as r:
             out = json.loads(r.read())
     except urllib.error.HTTPError as e:
-        out = json.loads(e.read() or b"{}")
+        raw = e.read()
+        try:
+            out = json.loads(raw or b"{}")
+        except ValueError:
+            print(f"HTTP {e.code}: {raw.decode('utf-8', 'replace')}")
+            return 1
     except OSError as e:
         print(f"daemon unreachable at {base}: {e}")
         return 1

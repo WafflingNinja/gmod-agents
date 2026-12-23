@@ -74,14 +74,17 @@ class TokenBudget:
     def __init__(self, per_hour: int):
         self.per_hour = per_hour
         self._t: deque = deque()  # (time, tokens)
+        self._lock = threading.Lock()
 
     def _trim(self, now: float) -> int:
-        while self._t and now - self._t[0][0] >= 3600:
-            self._t.popleft()
-        return sum(n for _, n in self._t)
+        with self._lock:
+            while self._t and now - self._t[0][0] >= 3600:
+                self._t.popleft()
+            return sum(n for _, n in self._t)
 
     def add(self, tokens: int, now: float) -> None:
-        self._t.append((now, max(0, int(tokens))))
+        with self._lock:
+            self._t.append((now, max(0, int(tokens))))
 
     def exhausted(self, now: float) -> bool:
         return self._trim(now) >= self.per_hour

@@ -1,5 +1,5 @@
 {
-  "_comment": "gmod-agents config. API keys are NEVER stored here: api_key_env is the NAME of an environment variable. Run with --force-provider mock to test with no keys.",
+  "_comment": "gmod-agents config. API keys are NEVER stored here: api_key_env is the NAME of an environment variable. Every bot ships on the offline \"mock\" provider so a fresh clone runs with no keys. For a real brain set the bot's \"provider\" to one defined under \"providers\" (haiku needs its base_url edited first), or run with --force-provider NAME.",
   "server": {
     "host": "127.0.0.1",
     "port": 27099,
@@ -46,6 +46,30 @@
       "model": "opencode/hy4-flash-free",
       "timeout": 45
     },
+    "muse": {
+      "type": "opencode",
+      "model": "opencode/muse-ember-1.1-free",
+      "timeout": 45
+    },
+    "nemotron": {
+      "type": "opencode",
+      "model": "opencode/nemotron-3.5-lightning-free",
+      "timeout": 45
+    },
+    "groq": {
+      "type": "openai",
+      "base_url": "https://api.groq.com/openai/v1",
+      "model": "llama-3.3-70b-versatile",
+      "api_key_env": "GROQ_API_KEY",
+      "timeout": 20
+    },
+    "gemini": {
+      "type": "openai",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "model": "gemini-2.5-flash",
+      "api_key_env": "GEMINI_API_KEY",
+      "timeout": 20
+    },
     "haiku_cli": {
       "type": "claude",
       "model": "claude-haiku-5-5",
@@ -54,12 +78,12 @@
     }
   },
   "defaults": {
-    "think_interval": 2.5,
-    "idle_interval": 9,
-    "min_think_gap": 1.2,
+    "think_interval": 4,
+    "idle_interval": 18,
+    "min_think_gap": 2.5,
     "max_calls_per_minute": 20,
     "max_tokens": 220,
-    "max_tokens_per_hour": 80000,
+    "max_tokens_per_hour": 1200000,
     "temperature": 0.8,
     "provoke_cooldown": 180
   },
@@ -70,9 +94,10 @@
       "aliases": [
         "al"
       ],
-      "personality": "personalities/chill_builder.md",
-      "provider": "haiku",
-      "player_model": "male07",
+      "personality": "personalities/scp1471.md",
+      "provider": "groq",
+      "failover": ["gemini", "haiku_cli"],
+      "player_model": "SCP-1471 (ScragBoy)",
       "player_color": [
         0.2,
         0.55,
@@ -80,14 +105,14 @@
       ],
       "typing_cps": 6.0,
       "temper": 0.8,
-      "chattiness": 0.4,
+      "chattiness": 0.6,
       "aim_skill": 0.45
     },
     {
       "id": "mira",
       "name": "mira",
       "personality": "personalities/joker.md",
-      "provider": "haiku",
+      "provider": "mock",
       "player_model": "female04",
       "player_color": [
         1.0,
@@ -106,7 +131,7 @@
         "dezzy"
       ],
       "personality": "personalities/competitive.md",
-      "provider": "deepseek",
+      "provider": "mock",
       "player_model": "male03",
       "player_color": [
         0.9,
@@ -123,7 +148,7 @@
       "id": "toby",
       "name": "toby",
       "personality": "personalities/quiet_helper.md",
-      "provider": "local",
+      "provider": "mock",
       "player_model": "male09",
       "player_color": [
         0.3,

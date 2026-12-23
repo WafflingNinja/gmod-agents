@@ -8,6 +8,8 @@ import os
 import time
 from pathlib import Path
 
+from .summary import clean_text
+
 log = logging.getLogger("gmai.memory")
 
 MAX_NOTES_PER_PLAYER = 8
@@ -21,13 +23,24 @@ class Memory:
         self.data = {"players": {}, "events": []}
         self.dirty = False
         if path and path.exists():
+            self._load(path)
+
+    def _load(self, path: Path) -> None:
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(loaded, dict):
+                raise ValueError("top level is not an object")
+            players, events = loaded.get("players", {}), loaded.get("events", [])
+            if not isinstance(players, dict) or not isinstance(events, list):
+                raise ValueError("players/events have the wrong type")
+            self.data["players"] = {str(k): v for k, v in players.items() if isinstance(v, dict)}
+            self.data["events"] = [str(e) for e in events][-MAX_EVENTS:]
+        except (OSError, ValueError, TypeError, UnicodeDecodeError, AttributeError) as e:
+            log.warning("memory file %s unreadable (%s), starting fresh", path, e)
             try:
-                loaded = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    self.data["players"] = dict(loaded.get("players", {}))
-                    self.data["events"] = list(loaded.get("events", []))[-MAX_EVENTS:]
-            except (OSError, json.JSONDecodeError) as e:
-                log.warning("memory file %s unreadable (%s), starting fresh", path, e)
+                os.replace(path, path.with_name(path.name + ".corrupt"))
+            except OSError:
+                pass
 
     def _player(self, name: str) -> dict:
         players = self.data["players"]
@@ -44,10 +57,10 @@ class Memory:
         """Mark a player present. Returns True if they are new to this bot."""
         is_new = name.lower() not in self.data["players"]
         p = self._player(name)
-        if time.time() - p["last_seen"] > 1800:
-            p["sessions"] += 1
-        p["last_seen"] = time.time()
-        self.dirty = True
+        if time.time() - p.get("last_seen", 0) > 1800:
+            p["sessions"] = p.get("sessions", 0) + 1
+            self.dirty = True
+        p["last_seen"] = time.time()  # not persisted on its own, saved with the next real change
         return is_new
 
     def bump(self, name: str, counter: str) -> None:
@@ -56,9 +69,9 @@ class Memory:
         self.dirty = True
 
     def note(self, text: str, player: str | None = None) -> None:
-        text = text.strip()[:160]
+        text = clean_text(text, 160)
         if player:
-            notes = self._player(player)["notes"]
+            notes = self._player(player).setdefault("notes", [])
             notes.append(text)
             del notes[:-MAX_NOTES_PER_PLAYER]
         else:
@@ -67,7 +80,7 @@ class Memory:
 
     def event(self, text: str) -> None:
         ev = self.data["events"]
-        ev.append(f"{time.strftime('%m-%d %H:%M')} {text[:140]}")
+        ev.append(f"{time.strftime('%m-%d %H:%M')} {clean_text(text, 140)}")
         del ev[:-MAX_EVENTS]
         self.dirty = True
 
@@ -77,13 +90,13 @@ class Memory:
             p = self.data["players"].get(name.lower())
             if not p:
                 continue
-            bits = [f"met {p['sessions']}x"]
+            bits = [f"met {p.get('sessions', 0)}x"]
             for k, label in (("insults", "insulted you"), ("apologies", "apologised"),
                              ("killed_me", "killed you"), ("i_killed", "you killed them")):
                 if p.get(k):
                     bits.append(f"{label} {p[k]}x")
-            notes = "; ".join(p["notes"][-3:])
-            lines.append(f"{p['name']}: {', '.join(bits)}" + (f". notes: {notes}" if notes else ""))
+            notes = "; ".join(clean_text(n) for n in (p.get("notes") or [])[-3:])
+            lines.append(f"{clean_text(p.get('name', name))}: {', '.join(bits)}" + (f". notes: {notes}" if notes else ""))
         lines += [f"event: {e}" for e in self.data["events"][-max_events:]]
         return lines
 
@@ -96,5 +109,5 @@ class Memory:
             tmp.write_text(json.dumps(self.data, indent=1), encoding="utf-8")
             os.replace(tmp, self.path)
             self.dirty = False
-        except OSError as e:
+        except Exception as e:  # e.g. RuntimeError if another thread mutated data mid-dump
             log.error("cannot save memory %s: %s", self.path, e)

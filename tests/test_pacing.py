@@ -47,6 +47,30 @@ def test_rate_limiter_sliding_window():
     assert rl.try_acquire(60.5)  # first call expired
 
 
+def test_token_budget_thread_safe():
+    import threading
+    b = TokenBudget(10**9)
+    errs = []
+
+    def writer():
+        for i in range(20000):
+            b.add(1, i * 0.01)
+
+    def reader():
+        try:
+            for _ in range(2000):
+                b.used(0.0)
+                b.exhausted(0.0)
+        except RuntimeError as e:  # "deque mutated during iteration"
+            errs.append(e)
+
+    ts = [threading.Thread(target=writer), threading.Thread(target=reader)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert not errs
+    assert b.used(200.0) == 20000
+
+
 def test_token_budget():
     b = TokenBudget(1000)
     b.add(600, 0)

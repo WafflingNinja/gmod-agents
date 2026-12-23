@@ -79,6 +79,8 @@ end
 
 function A.say(ply, b, a, args)
 	if not isstring(args.text) or args.text == "" then return false, "empty message", true end
+	-- chat-command addons (ULX, DarkRP...) would run "!cmd" / "/cmd" as a command
+	if string.find(string.Trim(args.text), "^[!/]") then return false, "messages must not start with ! or /", true end
 	local now = CurTime()
 	b.sayTimes = b.sayTimes or {}
 	while b.sayTimes[1] and now - b.sayTimes[1] > 5 do table.remove(b.sayTimes, 1) end
