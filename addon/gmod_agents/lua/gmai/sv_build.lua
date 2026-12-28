@@ -206,17 +206,87 @@ PLANS.bridge = function(n)
 	return steps
 end
 
+-- Cube of plates filled with live TNT (see explodeTnt), lid leaning open at the back.
+PLANS.tnt_box = function()
+	local h, delay = 94.9 / 2, 0.25
+	local steps = {
+		{ model = PLATE, off = Vector(0, 0, 0), ang = Angle(0, 0, 0), delay = delay },
+		{ model = PLATE, off = Vector(h, 0, 0), ang = Angle(90, 0, 0), delay = delay },
+		{ model = PLATE, off = Vector(-h, 0, 0), ang = Angle(90, 0, 0), delay = delay },
+		{ model = PLATE, off = Vector(0, h, 0), ang = Angle(90, 90, 0), delay = delay },
+		{ model = PLATE, off = Vector(0, -h, 0), ang = Angle(90, 90, 0), delay = delay },
+	}
+	for z = 0, 1 do
+		for x = -1, 1 do
+			for y = -1, 1 do
+				steps[#steps + 1] = { model = GMAI.PROPS.tnt, off = Vector(x * 28, y * 28, 4 + z * 41.5),
+					ang = Angle(0, 0, 0), scale = 2, delay = delay }
+			end
+		end
+	end
+	steps[#steps + 1] = { model = PLATE, off = Vector(h + 16, 0, 95), ang = Angle(-70, 0, 0), delay = delay, lid = true }
+	steps.movable = true
+	return steps
+end
+
+-- ---------------------------------------------------------------- free designs ("kind x y z pitch yaw roll color; ...")
+local MAX_PARTS = 100
+local COLORS = {
+	red = Color(200, 40, 40), orange = Color(235, 130, 30), yellow = Color(240, 215, 50), green = Color(60, 165, 70),
+	blue = Color(50, 95, 210), purple = Color(130, 60, 180), pink = Color(240, 130, 180), brown = Color(115, 75, 40),
+	black = Color(25, 25, 25), gray = Color(125, 125, 125), white = Color(240, 240, 240), cyan = Color(60, 200, 215),
+}
+COLORS.grey = COLORS.gray
+
+-- The text is written by a language model: skip what cannot be read, clamp the rest.
+function Build.ParseDesign(text)
+	local steps, skipped = {}, 0
+	for part in string.gmatch(isstring(text) and text or "", "[^;\n]+") do
+		local w = {}
+		for s in string.gmatch(string.lower(part), "[^%s,]+") do w[#w + 1] = s end
+		if #w > 0 then
+			local n, ok = {}, GMAI.PROPS[w[1]] ~= nil and #steps < MAX_PARTS
+			local color = w[#w] and COLORS[w[#w]]
+			for i = 1, 6 do
+				local v = tonumber(w[i + 1])
+				if i <= 3 and not v then ok = false end
+				if not v or v ~= v then v = 0 end
+				n[i] = i <= 2 and math.Clamp(v, -600, 600) or i == 3 and math.Clamp(v, -20, 1000) or math.Clamp(v, -360, 360)
+			end
+			if ok then
+				steps[#steps + 1] = { model = GMAI.PROPS[w[1]], off = Vector(n[1], n[2], n[3]), ang = Angle(n[4], n[5], n[6]), color = color }
+			else
+				skipped = skipped + 1
+			end
+		end
+	end
+	local delay = math.Clamp(20 / math.max(1, #steps), 0.12, 0.6)
+	for _, st in ipairs(steps) do st.delay = delay end
+	steps.movable = true
+	return steps, skipped
+end
+
+-- Far enough that the nearest part does not land on the bot.
+function Build.DesignDistance(steps)
+	local nearest = 0
+	for _, st in ipairs(steps) do nearest = math.min(nearest, st.off.x) end
+	return math.Clamp(130 - nearest, 130, 730)
+end
+
 function Build.Start(ply, b, structure, size, action)
 	local plan = PLANS[structure]
 	if not plan then return false, "unknown structure " .. tostring(structure) end
+	return Build.StartSteps(ply, b, structure, plan(math.Clamp(size or 1, 1, 4)), structure == "fort" and 80 or 130, action)
+end
+
+function Build.StartSteps(ply, b, structure, steps, dist, action)
 	local ok, why = Build.CanBuild(ply)
 	if not ok then return false, why end
-	local steps = plan(math.Clamp(size or 1, 1, 4))
 	if #steps + GMAI.CountProps(ply) > cv.max_props:GetInt() then
 		return false, "not enough prop budget for that (" .. #steps .. " props)"
 	end
 	local yaw = ply:EyeAngles().y
-	local origin = Build.SpotInFront(ply, structure == "fort" and 80 or 130)
+	local origin = Build.SpotInFront(ply, dist)
 	b.build = { structure = structure, steps = steps, i = 1, nextAt = CurTime() + 0.6, yaw = yaw,
 		origin = origin, spawned = {}, action = action, aimed = false }
 	if ply:HasWeapon("weapon_physgun") then ply:SelectWeapon("weapon_physgun") end
@@ -228,6 +298,97 @@ local function stepWorld(bld, st)
 	local p = bld.origin + yawAng:Forward() * st.off.x + yawAng:Right() * -st.off.y + Vector(0, 0, st.off.z)
 	local a = Angle(st.ang.p, bld.yaw + st.ang.y, st.ang.r)
 	return p, a
+end
+
+-- TNT that a bot spawned goes off when shot, burned or blown up, and sets off the TNT around it.
+local TNT_RADIUS, TNT_DAMAGE, TNT_CHAIN = 280, 80, 130
+
+local function isTnt(e)
+	return IsValid(e) and e.gmaiOwner ~= nil and string.lower(e:GetModel() or "") == GMAI.PROPS.tnt
+end
+
+local function explodeTnt(ent, attacker, delay)
+	if ent.gmaiLit then return end
+	ent.gmaiLit = true
+	timer.Simple(delay, function()
+		if not IsValid(ent) then return end
+		local pos = ent:WorldSpaceCenter()
+		local by = IsValid(attacker) and attacker or game.GetWorld()
+		ent:Remove()
+		local fx = EffectData()
+		fx:SetOrigin(pos)
+		util.Effect("Explosion", fx, true, true)
+		for _, e in ipairs(ents.FindInSphere(pos, TNT_RADIUS)) do
+			if e ~= ent and isTnt(e) then
+				if e:WorldSpaceCenter():Distance(pos) < TNT_CHAIN then explodeTnt(e, attacker, math.Rand(0.03, 0.25)) end
+			elseif IsValid(e) and e.gmaiOwner ~= nil then -- tear the build apart
+				constraint.RemoveAll(e)
+				local phys = e:GetPhysicsObject()
+				if IsValid(phys) then
+					phys:EnableMotion(true)
+					phys:ApplyForceCenter(((e:WorldSpaceCenter() - pos):GetNormalized() + Vector(0, 0, 0.6)) * phys:GetMass() * 350)
+				end
+			end
+		end
+		util.BlastDamage(by, by, pos, TNT_RADIUS, TNT_DAMAGE)
+	end)
+end
+
+hook.Add("EntityTakeDamage", "gmai_tnt", function(ent, dmg)
+	if not isTnt(ent) or dmg:GetDamage() <= 0 or dmg:IsDamageType(DMG_CRUSH) then return end -- dragging it around is safe
+	explodeTnt(ent, dmg:GetAttacker(), 0.05)
+end)
+
+-- Parts of one movable build overlap: they must not push each other apart.
+hook.Add("ShouldCollide", "gmai_build_parts", function(a, b)
+	if a.gmaiGroup and a.gmaiGroup == b.gmaiGroup then return false end
+end)
+
+-- The lid turns around the top edge of the wall next to it; an invisible rope stops it from falling open further.
+local function hingeLid(ply, bld, lid, wall, side)
+	local yaw = Angle(0, bld.yaw, 0)
+	local edge = bld.origin + yaw:Forward() * (94.9 / 2) + Vector(0, 0, 96)
+	local lp, wp, sp = lid:GetPhysicsObject(), wall:GetPhysicsObject(), side:GetPhysicsObject()
+	if not (IsValid(lp) and IsValid(wp) and IsValid(sp)) then return end
+	local axis = constraint.Axis(lid, wall, 0, 0, lp:WorldToLocal(edge), wp:WorldToLocal(edge + yaw:Right() * 10), 0, 0, 2, 1)
+	local onLid = lid:LocalToWorld(lid:OBBCenter()) - yaw:Right() * 45
+	local onSide = edge - yaw:Forward() * 60 - yaw:Right() * 45
+	local rope = constraint.Rope(lid, side, 0, 0, lid:WorldToLocal(onLid), side:WorldToLocal(onSide), onLid:Distance(onSide), 3, 0, 0, "cable/rope", false)
+	for _, c in ipairs({ axis, rope }) do if IsValid(c) then ply:AddCleanup("constraints", c) end end
+end
+
+-- Weld everything to the first part and let it move, so it can be dragged as one thing.
+local function makeMovable(ply, bld)
+	local hub
+	for i = 1, #bld.steps do hub = hub or (IsValid(bld.spawned[i]) and bld.spawned[i]) end
+	if not hub then return 0 end
+	local welds, parts = 0, {}
+	for i, st in ipairs(bld.steps) do
+		local e = bld.spawned[i]
+		if IsValid(e) then
+			parts[#parts + 1] = e
+			if st.lid then
+				if IsValid(bld.spawned[2]) and IsValid(bld.spawned[4]) then hingeLid(ply, bld, e, bld.spawned[2], bld.spawned[4]) end
+			else
+				e.gmaiGroup = hub
+				e:SetCustomCollisionCheck(true)
+				e:CollisionRulesChanged()
+				local c = e ~= hub and constraint.Weld(e, hub, 0, 0, 0, true, false)
+				if c then
+					welds = welds + 1
+					ply:AddCleanup("constraints", c)
+				end
+			end
+		end
+	end
+	for _, e in ipairs(parts) do
+		local phys = e:GetPhysicsObject()
+		if IsValid(phys) then
+			phys:EnableMotion(true)
+			phys:Wake()
+		end
+	end
+	return welds
 end
 
 -- Returns a world position to look at while building, or nil when done.
@@ -248,6 +409,7 @@ function Build.Tick(ply, b)
 				end
 			end
 		end
+		if bld.steps.movable then welds = makeMovable(ply, bld) end
 		local n = 0
 		for _, e in pairs(bld.spawned) do if IsValid(e) then n = n + 1 end end
 		b.build = nil
@@ -263,9 +425,20 @@ function Build.Tick(ply, b)
 			GMAI.FinishTask(ply, n > 0, "stopped after " .. n .. " props: " .. tostring(pidOrErr))
 			return nil
 		end
+		if st.color then
+			ent:SetMaterial("models/debug/debugwhite")
+			ent:SetColor(st.color)
+		end
+		if st.scale then -- keep it resting on pos after it grows around its origin
+			local mn, c = ent:OBBMins(), ent:OBBCenter()
+			local shift = Vector(c.x, c.y, mn.z) * st.scale
+			shift:Rotate(ang)
+			ent:SetModelScale(st.scale, 0)
+			ent:SetPos(pos - shift)
+		end
 		bld.spawned[bld.i] = ent
 		bld.i = bld.i + 1
-		bld.nextAt = CurTime() + math.Rand(0.45, 1.0)
+		bld.nextAt = CurTime() + (st.delay or math.Rand(0.45, 1.0))
 	end
 	return pos + Vector(0, 0, 20)
 end

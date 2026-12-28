@@ -169,7 +169,9 @@ def test_claude_cli_parses_json_result(monkeypatch):
     assert c.calls == [("say", {"text": "hey"})] and c.tokens == 57
     cmd = seen["cmd"]
     assert cmd[:2] == ["/usr/bin/claude", "-p"] and "--tools" in cmd and cmd[cmd.index("--effort") + 1] == "low"
-    assert "Bob: hi" in cmd[-1] and "say" in cmd[-1]  # tools described in the prompt
+    prompt = seen["kw"]["input"]
+    assert "Bob: hi" in prompt and "say" in prompt  # tools described in the prompt
+    assert not any("Bob: hi" in part for part in cmd)  # player chat never goes on a command line
     assert seen["kw"]["cwd"] == p.cwd and seen["kw"]["timeout"] == 9
 
 

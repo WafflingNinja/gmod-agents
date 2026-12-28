@@ -113,9 +113,10 @@ def test_pause_kill_switch(running):
     assert r["paused"] is True
     code, r = c.req("POST", "/v1/sync", {"bots": {"alex": bot_state()}})
     assert r["paused"] is True and r["actions"] == []  # queued actions dropped
-    assert not d.bots["alex"].should_think(d.clock() + 1000)  # no LLM calls while paused
+    assert not d.bots["alex"].should_think(d.clock() + 5)  # no LLM calls while paused
     c.req("POST", "/v1/control/pause", {"paused": False})
-    assert d.bots["alex"].should_think(d.clock() + 1000)
+    c.req("POST", "/v1/sync", {"bots": {"alex": bot_state()}})
+    assert d.bots["alex"].should_think(d.clock() + 5)
     c.req("POST", "/v1/control/alex/act", {"tool": "jump"})
     assert len(c.req("POST", "/v1/sync", {"bots": {"alex": bot_state()}})[1]["actions"]) == 1
 

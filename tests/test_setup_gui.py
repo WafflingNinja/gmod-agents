@@ -15,6 +15,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import setup_gui as g  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def private_files(tmp_path, monkeypatch):
+    """Never touch the real data/ folder or a daemon the developer has running."""
+    monkeypatch.setattr(g, "DAEMON_INFO", tmp_path / "gui" / "daemon.json")
+    monkeypatch.setattr(g, "TOKEN_FILE", tmp_path / "gui" / "token")
+
+
 def make_gmod(tmp_path):
     gmod = tmp_path / "GarrysMod"
     (gmod / "garrysmod" / "addons").mkdir(parents=True)

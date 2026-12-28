@@ -15,7 +15,8 @@ The same tool list is used by every provider (OpenAI-compatible APIs get it as `
 | `say` | Lua | `text`* string<br>`team` boolean | Type a message in the in-game text chat. Short, casual, like a real player. |
 | `gesture` | Lua | `name`* one of: wave, agree, disagree, laugh, salute, cheer, dance, bow, becon, robot, zombie, muscle | Play an emote / taunt animation. |
 | `spawn_prop` | Lua | `kind`* one of: crate, barrel, blue_barrel, chair, table, couch, fridge, door, melon, tire, plate_small, plate, plate_big, plate_long, block, block_big, wedge, pipe, lamp, bathtub, dumpster, car<br>`near` string<br>`freeze` boolean | Spawn one prop where you are looking (or near a target). |
-| `build` | Lua | `structure`* one of: wall, tower, ramp, platform, fort, stairs, bridge<br>`size` integer (1..4) | Build a small structure in front of you, prop by prop (takes a few seconds). |
+| `build_design` | Lua | `name`* string<br>`parts`* `kind x y z pitch yaw roll color; ...` | Build anything the model designs itself, up to 100 welded, draggable parts (limited by `gmai_max_props`). |
+| `build` | Lua | `structure`* one of: wall, tower, ramp, platform, fort, stairs, bridge, tnt_box<br>`size` integer (1..4) | Build a small structure in front of you, prop by prop (takes a few seconds). |
 | `weld` | Lua | `a`* string<br>`b`* string | Weld two of your props together ('#A', '#B'). `b` may be `world`. |
 | `rope` | Lua | `a`* string<br>`b`* string<br>`slack` number (0..300) | Tie a rope between two of your props. |
 | `freeze` | Lua | `prop`* string<br>`frozen` boolean | Freeze (or unfreeze) one of your props, or 'all'. |

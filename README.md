@@ -29,13 +29,17 @@ The addon polls the daemon every 0.3 s with each bot's state and what happened (
 
 ## Quick start
 
-The recommended way is the setup GUI:
+1. Open the setup window: `python3 setup_gui.py`. On Linux, `python3 setup_gui.py --install-icon` once gives you a "GMod Agents" icon on the desktop and in the application menu.
+2. Pick a brain (**Mock** is free and needs nothing), tick the bots, press **Start**.
+3. Wait for the green `READY` line, then say `alex follow me` in the game chat.
 
-```sh
-python3 setup_gui.py
-```
+The window installs the addon, picks an address the game can reach, starts the daemon, launches the game if you tick that box, and adds the bots. If something fails, a red line says what to do. **Stop** also works after you closed and reopened the window. After a map change the bots come back by themselves.
 
-It installs the addon into your Garry's Mod folder, lets you pick a provider and starts/stops the daemon.
+**Changing the map:** press **Choose map...** in step 3. It lists every map you have installed or subscribed to on the Workshop, with pictures and a search box. If the game is already running, it offers to change the map right away (in the console: `gmai_map <name>`).
+
+API keys go into `~/.config/gmai/keys.env`, one `NAME=value` per line (for example `GROQ_API_KEY=...`).
+
+### Without the window
 
 The manual way (full guide in [docs/SETUP.md](docs/SETUP.md)):
 
@@ -52,7 +56,7 @@ gmai_status
 gmai_add alex
 ```
 
-Then say `alex follow me` in chat. All bots ship on the offline `mock` provider, so no keys are needed. For real models, set the API key environment variable named in `config/gmai.json` and either change a bot's `provider` there or run with `--force-provider NAME`.
+Then say `alex follow me` in chat. In the shipped config `alex` uses Groq (with Gemini and the `claude` CLI as backups) and the other bots use the offline `mock` provider. Add `--force-provider mock` to run without any keys, or `--force-provider NAME` to put every bot on one provider (its backups are then not used).
 
 ## Providers
 

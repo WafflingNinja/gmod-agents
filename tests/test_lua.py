@@ -35,6 +35,10 @@ def test_daemon_tools_and_lua_handlers_match():
     lua_bound = set(TOOLS_BY_NAME) - DAEMON_ONLY
     assert lua_bound | {"typing", "thinking"} == lua_actions
     core = (LUA / "gmai" / "sv_core.lua").read_text()
+    from daemon.tools import STRUCTURES
+    build = (ROOT / "addon/gmod_agents/lua/gmai/sv_build.lua").read_text(encoding="utf-8")
+    for structure in STRUCTURES:
+        assert f"PLANS.{structure} = function" in build, structure
     for kind in PROP_KINDS:
         assert re.search(rf'^\s*{kind} = "models/', core, re.M), kind
     for w in WEAPONS:

@@ -272,7 +272,8 @@ def parse_config(raw: dict, base: Path, force_provider: str | None = None, path:
         aliases = d["aliases"]
         if not (isinstance(aliases, list) and all(isinstance(a, str) and a.strip() for a in aliases)):
             raise ConfigError(f"{where}.aliases must be a list of non-empty strings")
-        failover_names = d.get("failover", [])
+        # a forced provider means exactly that one: never send chat to another service behind the user's back
+        failover_names = [] if force_provider else d.get("failover", [])
         if not isinstance(failover_names, list) or not all(isinstance(n, str) and n.strip() for n in failover_names):
             raise ConfigError(f"{where}.failover must be a list of provider names")
         failovers = []

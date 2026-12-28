@@ -22,7 +22,9 @@ LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 CLOSE_ON = (400, 401, 403, 404, 413, 415)  # request body may be unread: drop the connection
 POLL_INTERVAL = 0.3
 MAX_EVENTS_PER_SYNC = 200
-ADMIN_COMMANDS = {"add", "remove", "list", "status", "do", "stopall", "cleanup", "fakechat", "killswitch", "enable"}
+REJOIN_WINDOW = 300.0  # s: bots return after a map change that took at most this long
+STOP_TIMEOUT = 3.0
+ADMIN_COMMANDS = {"add", "remove", "list", "status", "do", "stopall", "cleanup", "fakechat", "killswitch", "enable", "map"}
 
 
 class ProtocolError(ValueError):
@@ -38,6 +40,7 @@ class Daemon:
         self.cfg = cfg
         self.clock = clock
         self.paused = False
+        self.game_enabled = True  # the addon's gmai_enabled convar (kill switch)
         self.world = {"map": "?", "online": [], "humans": set()}
         self.last_sync: float | None = None
         self.hello_info: dict = {}
@@ -59,12 +62,25 @@ class Daemon:
     def hello(self, body: dict) -> dict:
         self.hello_info = {k: body.get(k) for k in ("map", "server", "addon_version", "max_players")}
         log.info("hello from GMod: %s", self.hello_info)
+        if body.get("fresh") is True:  # the addon was just loaded (new map): its bots are gone
+            self._rejoin(self.clock())
         return {
             "ok": True,
             "daemon_version": VERSION,
             "poll_interval": POLL_INTERVAL,
             "roster": [b.cfg.roster_entry() for b in self.bots.values()],
         }
+
+    def _rejoin(self, now: float) -> None:
+        recent = self.last_sync is not None and now - self.last_sync <= REJOIN_WINDOW
+        for bid, bot in self.bots.items():
+            if not bot.in_game:
+                continue
+            bot.leave_game()
+            if recent:
+                log.info("bringing %s back after the map change", bid)
+                with self._cmd_lock:
+                    self.commands.append({"command": "add", "args": [bid]})
 
     def sync(self, body: dict) -> dict:
         now = self.clock()
@@ -75,6 +91,7 @@ class Daemon:
         if not isinstance(bots, dict) or not isinstance(events, list) or not isinstance(results, list) or not isinstance(players, list):
             raise ProtocolError("bots must be an object; events, results, players must be arrays")
         self.last_sync = now
+        self.game_enabled = body.get("enabled") is not False
         online, humans = [], set()
         for p in players:
             if isinstance(p, dict) and isinstance(p.get("name"), str):
@@ -164,10 +181,7 @@ class Daemon:
     def set_paused(self, paused: bool) -> dict:
         self.paused = bool(paused)
         for bot in self.bots.values():
-            with bot.lock:
-                bot.outbox.clear()
-                # no LLM calls while paused (their actions would be dropped anyway)
-                bot.backoff_until = float("inf") if self.paused else float("-inf")
+            bot.set_paused(self.paused)
         log.warning("daemon %s", "PAUSED" if self.paused else "resumed")
         return {"ok": True, "paused": self.paused}
 
@@ -176,8 +190,10 @@ class Daemon:
         return {
             "ok": True, "version": VERSION, "paused": self.paused,
             "gmod_connected": self.last_sync is not None and now - self.last_sync < 5,
+            "game_enabled": self.game_enabled, "max_players": self.hello_info.get("max_players"),
             "world": {"map": self.world["map"], "online": self.world["online"]},
             "bots": {bid: {"name": b.name, "in_game": b.in_game, "provider": b.cfg.provider.name,
+                           "active_provider": b.active_provider,
                            "stats": dict(b.stats), "last_error": b.last_error,
                            "tokens_last_hour": b.budget.used(now)} for bid, b in self.bots.items()},
         }
@@ -187,8 +203,11 @@ class Daemon:
             b.start()
 
     def stop(self) -> None:
+        deadline = time.monotonic() + STOP_TIMEOUT
         for b in self.bots.values():
-            b.stop()
+            b.request_stop()
+        for b in self.bots.values():
+            b.stop(timeout=max(0.0, deadline - time.monotonic()))
 
 
 def make_handler(daemon: Daemon):

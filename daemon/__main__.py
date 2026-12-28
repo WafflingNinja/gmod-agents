@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import signal
@@ -14,6 +15,40 @@ from .config import ConfigError, load_config
 
 
 KEYS_FILE = Path.home() / ".config" / "gmai" / "keys.env"
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+INFO_NAME = "daemon.json"  # where the running daemon is: lets setup_gui, ctl and mcp find it
+DEFAULT_URL = "http://127.0.0.1:27099"
+
+
+def _write_info(path: Path, host: str, port: int) -> None:
+    host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"pid": os.getpid(), "url": f"http://{f'[{host}]' if ':' in host else host}:{port}"}),
+                    encoding="utf-8")
+
+
+def _remove_info(path: Path) -> None:
+    try:
+        if json.loads(path.read_text(encoding="utf-8")).get("pid") == os.getpid():
+            path.unlink()
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def _find_daemon(args) -> tuple[str, str | None]:
+    """(url, token) for ctl/mcp: what was asked for, else the daemon that is running now."""
+    token = os.environ.get(args.token_env) if args.token_env else None
+    if args.url:
+        return args.url, token
+    try:
+        url = json.loads((DATA_DIR / INFO_NAME).read_text(encoding="utf-8"))["url"]
+        token = token or (DATA_DIR / "token").read_text(encoding="utf-8").strip() or None
+    except FileNotFoundError as e:
+        if Path(e.filename).name == INFO_NAME:
+            url = DEFAULT_URL
+    except (OSError, ValueError, KeyError, TypeError):
+        url = DEFAULT_URL
+    return url, token
 
 
 def _load_keys_file() -> None:
@@ -51,6 +86,8 @@ def _run(args) -> int:
                  ", ".join(f"{b.id}({b.provider.name})" for b in cfg.bots))
     if host not in ("127.0.0.1", "::1"):
         logging.warning("listening on %s - not just localhost. Set server.token_env!", host)
+    info = cfg.data_dir / INFO_NAME
+    _write_info(info, host, port)
     daemon.start()
     stop = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: stop.set())
@@ -63,6 +100,7 @@ def _run(args) -> int:
     httpd.shutdown()
     httpd.server_close()
     daemon.stop()
+    _remove_info(info)
     return 0
 
 
@@ -100,11 +138,11 @@ def _kv(items: list) -> dict:
 
 def _ctl(args) -> int:
     """Talk to a running daemon (testing / scripting helper)."""
-    import json
     import urllib.error
     import urllib.request
 
-    base = args.url.rstrip("/")
+    url, tok = _find_daemon(args)
+    base = url.rstrip("/")
     what, rest = args.what, args.rest
     if what == "health":
         method, path, body = "GET", "/v1/health", None
@@ -120,13 +158,13 @@ def _ctl(args) -> int:
         print("usage: ctl health | cmd <command> [args..] | act <bot> <tool> [k=v..] | state <bot> | pause on|off")
         return 2
     headers = {"Content-Type": "application/json"}
-    tok = os.environ.get(args.token_env) if args.token_env else None
     if tok:
         headers["X-GMAI-Token"] = tok
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=10) as r:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # LAN/loopback: never via http_proxy
+        with opener.open(req, timeout=10) as r:
             out = json.loads(r.read())
     except urllib.error.HTTPError as e:
         raw = e.read()
@@ -148,8 +186,8 @@ def _ctl(args) -> int:
 def _mcp(args) -> int:
     from .mcp_server import MCPServer
 
-    token = os.environ.get(args.token_env) if args.token_env else None
-    MCPServer(args.bot, args.url, token).serve()
+    url, token = _find_daemon(args)
+    MCPServer(args.bot, url, token).serve()
     return 0
 
 
@@ -169,12 +207,12 @@ def main(argv=None) -> int:
             sp.add_argument("--seed", type=int, help="seed RNGs (reproducible mock runs)")
     mp = sub.add_parser("mcp", parents=[common], help="MCP stdio server driving one bot through a running daemon")
     mp.add_argument("--bot", required=True)
-    mp.add_argument("--url", default="http://127.0.0.1:27099")
+    mp.add_argument("--url", help="default: the daemon that is running on this PC")
     mp.add_argument("--token-env", help="env var NAME holding the daemon token")
     cp = sub.add_parser("ctl", parents=[common], help="talk to a running daemon: health | cmd | act | state | pause")
     cp.add_argument("what")
     cp.add_argument("rest", nargs="*")
-    cp.add_argument("--url", default="http://127.0.0.1:27099")
+    cp.add_argument("--url", help="default: the daemon that is running on this PC")
     cp.add_argument("--token-env", default="GMAI_TOKEN", help="env var NAME holding the daemon token")
     args = ap.parse_args(argv)
     logging.basicConfig(

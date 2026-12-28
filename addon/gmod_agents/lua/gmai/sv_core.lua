@@ -1,6 +1,6 @@
 -- Shared server state, convars and helpers.
 GMAI = GMAI or {}
-GMAI.VERSION = "0.1.0"
+GMAI.VERSION = "0.2.0"
 GMAI.bots = GMAI.bots or {}       -- bot id -> Player
 GMAI.roster = GMAI.roster or {}   -- bot id -> {id,name,model,color,aim_skill} from daemon
 
@@ -16,12 +16,27 @@ cv.combat     = CreateConVar("gmai_allow_combat", "1", FCVAR_ARCHIVE, "Allow AI 
 cv.noclip     = CreateConVar("gmai_allow_noclip", "1", FCVAR_ARCHIVE, "Allow AI bots to noclip (still needs sbox_noclip).", 0, 1)
 cv.radius     = CreateConVar("gmai_sense_radius", "2500", FCVAR_ARCHIVE, "How far bots 'see' players/NPCs for the state report.", 200, 20000)
 cv.autoadd    = CreateConVar("gmai_autoadd", "", FCVAR_ARCHIVE, "Comma-separated bot ids to add automatically once the daemon answers.")
--- data/gmai_daemon_url.txt (written by the setup GUI) overrides the default, so a non-loopback address
--- can be used when GMod refuses 127.0.0.1 (seen under Proton).
-local urlFile = file.Read("gmai_daemon_url.txt", "DATA")
-if urlFile and string.Trim(urlFile) ~= "" then cv.url:SetString(string.Trim(urlFile)) end
-local tokFile = file.Read("gmai_token.txt", "DATA") -- same for the shared secret
-if tokFile and string.Trim(tokFile) ~= "" then cv.token:SetString(string.Trim(tokFile)) end
+
+local function readData(name)
+	local s = string.Trim(file.Read(name, "DATA") or "")
+	return s ~= "" and s or nil
+end
+
+-- data/gmai_daemon_url.txt and gmai_token.txt are written by the setup GUI. They win over the convars and are
+-- read again before every hello, so a new address or token works without a map change.
+-- The token stays out of its convar: GMod parses values like "12e34..." as numbers, clamps them and prints them.
+local fileToken
+function GMAI.ReadFiles()
+	local url = readData("gmai_daemon_url.txt")
+	if url and url ~= cv.url:GetString() then cv.url:SetString(url) end
+	fileToken = readData("gmai_token.txt")
+	if fileToken and cv.token:GetString() ~= "" then cv.token:SetString("") end -- drop a copy saved by 0.1.0
+end
+
+function GMAI.Token()
+	return fileToken or cv.token:GetString()
+end
+GMAI.ReadFiles()
 cv.debug      = CreateConVar("gmai_debug", "0", FCVAR_ARCHIVE, "1 = verbose logging, 2 = also draw paths with debugoverlay.", 0, 2)
 
 function GMAI.Enabled()
@@ -93,6 +108,14 @@ GMAI.PROPS = {
 	bathtub = "models/props_interiors/BathTub01a.mdl",
 	dumpster = "models/props_junk/TrashDumpster01a.mdl",
 	car = "models/props_vehicles/car002a_physics.mdl",
+	tnt = "models/dynamite/dynamite.mdl",
+	cube_tiny = "models/hunter/blocks/cube025x025x025.mdl",
+	beam = "models/hunter/blocks/cube025x2x025.mdl",
+	slab = "models/hunter/blocks/cube1x2x1.mdl",
+	sphere = "models/hunter/misc/sphere1x1.mdl",
+	cone = "models/hunter/misc/cone1x1.mdl",
+	disc = "models/hunter/tubes/circle2x2.mdl",
+	tube = "models/hunter/tubes/tube1x1x2.mdl",
 }
 GMAI.PROP_SHORT = {}
 for k, v in pairs(GMAI.PROPS) do GMAI.PROP_SHORT[string.lower(v)] = k end

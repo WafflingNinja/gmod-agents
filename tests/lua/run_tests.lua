@@ -93,7 +93,7 @@ local p3, why3 = GMAI.Nav.FindPath(Vector(0, 0, 0), Vector(1, 1, 1))
 check("no navmesh reported", p3 == nil and why3 == "no navmesh")
 
 -- 6. every daemon admin command maps to a Lua command
-for _, c in ipairs({ "add", "remove", "list", "status", "do", "stopall", "cleanup", "fakechat", "killswitch", "enable" }) do
+for _, c in ipairs({ "add", "remove", "list", "status", "do", "stopall", "cleanup", "fakechat", "killswitch", "enable", "map" }) do
 	check("daemon command " .. c, type(GMAI.Commands[c]) == "function")
 end
 ok = pcall(GMAI.RunCommand, "nope", { 1, "x" })
@@ -104,6 +104,89 @@ ok = pcall(GMAI.Dispatch, "nope")
 check("dispatch garbage string", ok)
 ok = pcall(GMAI.Dispatch, { tool = "walk_to", bot = "ghost" })
 check("dispatch unknown bot", ok)
+
+-- 8. shared token: read from the data file, never pushed through a convar (GMod reads some hex as numbers)
+local files = { ["gmai_token.txt"] = "gmai_abc\n", ["gmai_daemon_url.txt"] = "http://192.0.2.7:27099\n" }
+file.Read = function(name) return files[name] end
+GMAI.ReadFiles()
+check("token from file", GMAI.Token() == "gmai_abc", GMAI.Token())
+check("token not in convar", GMAI.cv.token:GetString() == "")
+check("url from file", GMAI.cv.url:GetString() == "http://192.0.2.7:27099")
+files["gmai_token.txt"] = "gmai_new"
+
+-- 9. hello re-reads the files and says whether the addon was just loaded; failed syncs keep results
+local sent
+HTTP = function(req) sent = req return true end
+util.TableToJSON = function(t) return t end
+util.JSONToTable = function(t) return t end
+game = { GetMap = function() return "m" end, MaxPlayers = function() return 8 end, SinglePlayer = function() return false end }
+player = { GetAll = function() return {} end }
+GetHostName = function() return "h" end
+GMAI.Bridge.Hello()
+check("hello uses the new token", sent.headers["X-GMAI-Token"] == "gmai_new")
+check("first hello is fresh", sent.body.fresh == true)
+sent.failed("down")
+GMAI.Bridge.Hello()
+check("still fresh after a failed hello", sent.body.fresh == true)
+sent.success(200, { ok = true, roster = {} })
+GMAI.Bridge.Hello()
+check("later hello is not fresh", sent.body.fresh == false)
+sent.success(200, { ok = true, roster = {} })
+GMAI.pendingResults = { { id = "a1" } }
+GMAI.Bridge.Sync()
+check("sync reports kill switch state", sent.body.enabled == true)
+sent.failed("down")
+check("results survive a failed sync", #GMAI.pendingResults == 1 and GMAI.pendingResults[1].id == "a1")
+
+-- 10. following survives a respawn, other tasks do not
+local friend = { valid = true }
+local ply = { gmai = { id = "alex", task = { type = "follow", ent = friend } } }
+hook.list.PlayerSpawn.gmai_spawn(ply)
+check("follow survives respawn", ply.gmai.task.type == "follow")
+ply.gmai.task = { type = "walk_to" }
+hook.list.PlayerSpawn.gmai_spawn(ply)
+check("walk_to ends on respawn", ply.gmai.task.type == "idle")
+
+-- 11. chat: the string that is checked is the string that is sent
+local said
+local speaker = { gmai = {}, Say = function(_, t) said = t end }
+for _, t in ipairs({ "\1!kick bob", " /ban bob", "\n\t!x", " " }) do
+	said = nil
+	local okSay = GMAI.Actions.say(speaker, speaker.gmai, {}, { text = t })
+	check("chat command refused", okSay == false and said == nil, said)
+end
+GMAI.Actions.say(speaker, speaker.gmai, {}, { text = " hey\nyou " })
+check("chat is cleaned", said == "hey you", said)
+
+-- 12. map change: only installed maps, nothing else reaches the console
+local ran = {}
+game.ConsoleCommand = function(c) ran[#ran + 1] = c end
+file.Exists = function(p) return p == "maps/gm_ok.bsp" end
+GMAI.RunCommand("map", { "gm_ok; quit" })
+GMAI.RunCommand("map", { "gm_missing" })
+GMAI.RunCommand("map", {})
+check("bad maps refused", #ran == 0, ran[1])
+GMAI.RunCommand("map", { "gm_ok" })
+check("map changes", #ran == 1 and ran[1] == "changelevel gm_ok\n", ran[1])
+
+-- 13. free designs: written by a model, so bad parts are skipped and numbers clamped
+local steps, skipped = GMAI.Build.ParseDesign("block_big 0 0 0 0 0 0 red; cone 0, 0, 47; nonsense 1 2 3; block x 0 0; sphere 99999 nan 5 0 0 0 blue;")
+check("design keeps good parts", #steps == 3 and skipped == 2, #steps .. "/" .. skipped)
+check("design colors", steps[1].color ~= nil and steps[2].color == nil and steps[3].color ~= nil)
+check("design clamps", steps[3].off.x == 600 and steps[3].off.y == 0, steps[3].off.x)
+check("design junk", #GMAI.Build.ParseDesign(nil) == 0)
+check("design part limit", #GMAI.Build.ParseDesign(string.rep("block 0 0 0;", 500)) == 100)
+
+-- 14. a running build is not thrown away by the next idea
+local id = "builder"
+local builder = { gmai = { id = id, task = { type = "build" }, build = { steps = {}, i = 1 } },
+	Alive = function() return true end, Nick = function() return id end }
+GMAI.bots[id] = builder
+local before = builder.gmai.task
+GMAI.Dispatch({ id = "b1", bot = id, tool = "follow", args = { player = "nobody" } })
+local r = GMAI.pendingResults[#GMAI.pendingResults]
+check("follow waits for the build", r and r.ok == false and string.find(r.msg, "still building") ~= nil and builder.gmai.task == before, r and r.msg)
+GMAI.bots[id] = nil
 
 print(string.format("lua tests: %d passed, %d failed", passed, failures))
 os.exit(failures == 0 and 0 or 1)

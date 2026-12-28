@@ -26,6 +26,10 @@ QUIET_TOOLS = {"say", "look_at", "gesture", "jump", "crouch", "equip", "freeze"}
 CONVERSATION_WINDOW = 25.0  # s: a human talking this soon after we spoke is talking to us
 URGENT_EVENTS = {"hurt", "spawned"}
 NEG_INF = float("-inf")
+STATE_TTL = 10.0  # s without a state report: GMod is gone or loading, do not spend LLM calls
+PRIMARY_RETRY = 300.0  # s on a failover provider before the first one gets another chance
+MAX_PENDING_EVENTS = 60
+CHAT_TOOLS = {"say", "typing", "thinking"}  # still allowed while dead
 
 
 class Bot:
@@ -37,8 +41,13 @@ class Bot:
         self.next_id = next_id
         self.rng = random.Random(seed)
         self.provider = make_provider(cfg.provider, seed)
-        self.provider_chain = [self.provider] + [make_provider(p, seed) for p in cfg.failovers]
+        backups = [p for p in cfg.failovers if p.type != "external"]  # external has no brain to fall back to
+        self.provider_chain = [self.provider] + [make_provider(p, seed) for p in backups]
+        self.provider_names = [cfg.provider.name] + [p.name for p in backups]
         self.provider_index = 0
+        self.failed_over_at = NEG_INF
+        self.paused = False
+        self.epoch = 0  # changes when the bot leaves or is paused: replies to older prompts are void
         self.mood = MoodBook(cfg.temper, cfg.provoke_cooldown)
         self.memory = Memory(dcfg.data_dir / f"{cfg.id}.json")
         self.limiter = RateLimiter(cfg.max_calls_per_minute)
@@ -50,11 +59,12 @@ class Bot:
         self.thread: threading.Thread | None = None
 
         self.state: dict | None = None
+        self.last_state_at = NEG_INF
         self.in_game = False
         self.world: dict = {"map": "?", "online": [], "humans": set()}
         self.new_events: list[dict] = []
         self.results: list[dict] = []
-        self.recent_results: deque = deque(maxlen=10)
+        self.recent_results: deque = deque(maxlen=200)  # as many as the addon can resend
         self.chat_log: deque = deque(maxlen=8)
         self.recent_actions: deque = deque(maxlen=5)
         self.outbox: list[tuple[float, dict]] = []
@@ -96,7 +106,10 @@ class Bot:
     def update_state(self, st: dict, world: dict, now: float) -> None:
         with self.lock:
             self.state = st
+            self.last_state_at = now
             self.world = world
+            if not st.get("alive", True):  # a corpse cannot act; Lua would only answer "you are dead"
+                self.outbox = [(t, a) for t, a in self.outbox if a["tool"] in CHAT_TOOLS]
             if not self.in_game:
                 self.in_game = True
                 self.urgent_at = now
@@ -107,14 +120,19 @@ class Bot:
     def leave_game(self) -> None:
         with self.lock:
             self.in_game = False
+            self.epoch += 1
             self.state = None
             self.outbox.clear()
+            self.new_events, self.results = [], []
 
     def on_event(self, ev: dict, now: float) -> None:
         t = ev.get("type")
         with self.lock:
+            if not self.in_game and self.provider is not None:
+                return  # nobody is there to hear it, and a backlog would be sent to the LLM on join
             if t == "chat":
                 self._on_chat(ev, now)
+                del self.new_events[:-MAX_PENDING_EVENTS]
                 return
             if t == "death":
                 victim, attacker = ev.get("victim"), ev.get("attacker")
@@ -133,6 +151,7 @@ class Bot:
             elif t in URGENT_EVENTS:
                 self.urgent_at = now
             self.new_events.append(ev)
+            del self.new_events[:-MAX_PENDING_EVENTS]
 
     def _urgent_soon(self, now: float, lo: float, hi: float) -> None:
         at = now + self.rng.uniform(lo, hi)
@@ -163,6 +182,9 @@ class Bot:
 
     def add_result(self, r: dict, now: float) -> None:
         with self.lock:
+            # the addon resends results when a sync reply was lost
+            if str(r.get("id", "")).startswith("a") and r in self.recent_results:
+                return
             self.results.append(r)
             self.recent_results.append(r)
             if r.get("final") and (not r.get("ok", True) or r.get("tool") not in QUIET_TOOLS):
@@ -170,7 +192,9 @@ class Bot:
 
     # ---------- decision ----------
     def should_think(self, now: float) -> bool:
-        if not self.in_game or self.provider is None:
+        if self.paused or not self.in_game or self.provider is None:
+            return False
+        if now - self.last_state_at > STATE_TTL or not (self.state or {}).get("alive", True):
             return False
         if now < self.backoff_until or now - self.last_think < self.cfg.min_think_gap:
             return False
@@ -185,17 +209,26 @@ class Bot:
     def system_prompt(self) -> str:
         return f"{self.dcfg.base_prompt}\n\n{self.cfg.personality_text}\n\nYour in-game name: {self.name}"
 
-    def _try_next_provider(self) -> bool:
+    def _use_provider(self, index: int) -> None:
+        self.provider_index, self.provider = index, self.provider_chain[index]
+
+    @property
+    def active_provider(self) -> str:
+        return self.provider_names[self.provider_index]
+
+    def _try_next_provider(self, now: float) -> bool:
         """Move to the next provider in the failover chain if one remains.
 
         Returns True when a failover happened (caller should back off briefly and
-        retry with the new provider), False when the chain is exhausted.
+        retry with the new provider). When the chain is exhausted it starts over
+        at the first provider and returns False (caller backs off longer).
         """
         if self.provider_index + 1 < len(self.provider_chain):
-            self.provider_index += 1
-            self.provider = self.provider_chain[self.provider_index]
-            self.consecutive_errors = 0
+            self._use_provider(self.provider_index + 1)
+            self.failed_over_at = now
             return True
+        if self.provider_index:
+            self._use_provider(0)
         return False
 
     def user_message(self, events: list[dict], results: list[dict], now: float) -> str:
@@ -218,7 +251,10 @@ class Bot:
             self.backoff_until = now + 2.0
             return
         self.last_think = now
+        if self.provider_index and now - self.failed_over_at >= PRIMARY_RETRY:
+            self._use_provider(0)
         with self.lock:
+            epoch = self.epoch
             pending_events, pending_results = list(self.new_events), list(self.results)
             msgs = [{"role": "system", "content": self.system_prompt()},
                     {"role": "user", "content": self.user_message(pending_events, pending_results, now)}]
@@ -229,9 +265,10 @@ class Bot:
         except ProviderError as e:
             self.stats["errors"] += 1
             self.last_error = str(e)
-            if self._try_next_provider():
+            failed = self.active_provider
+            if self._try_next_provider(self.clock()):
                 log.warning("[%s] provider %s failed (%s); failing over to %s",
-                            self.cfg.id, self.provider.name, e, self.provider.name)
+                            self.cfg.id, failed, e, self.active_provider)
                 self.backoff_until = self.clock() + 1.0
                 return
             self.consecutive_errors += 1
@@ -243,8 +280,9 @@ class Bot:
         self.consecutive_errors = 0
         # Only consume what was in the prompt; anything newer stays for next turn.
         with self.lock:
-            self.new_events = self.new_events[len(pending_events):]
-            self.results = self.results[len(pending_results):]
+            seen = {id(x) for x in (*pending_events, *pending_results)}  # by identity: the list may have been trimmed
+            self.new_events = [x for x in self.new_events if id(x) not in seen]
+            self.results = [x for x in self.results if id(x) not in seen]
             if self.urgent_at is not None and not self.new_events:
                 self.urgent_at = None
             for ev in pending_events:
@@ -259,7 +297,11 @@ class Bot:
                  ", ".join(f"{n}{json.dumps(a)}" for n, a in calls) or "(nothing)")
         if not calls and comp.text and self.cfg.provider.text_as_say:
             calls = [("say", {"text": comp.text.splitlines()[0]})]
-        self.submit(calls, done, elapsed=done - now)
+        with self.lock:
+            if epoch != self.epoch:
+                log.info("[%s] dropped the reply: the bot left or was paused meanwhile", self.cfg.id)
+                return
+            self.submit(calls, done, elapsed=done - now)
 
     # ---------- outputs ----------
     def _queue(self, tool: str, args: dict, release: float) -> str:
@@ -272,6 +314,8 @@ class Bot:
         """Validate tool calls and turn them into queued actions. Returns per-call results."""
         out = []
         with self.lock:
+            if self.paused:
+                return [{"tool": name, "ok": False, "error": "bots are paused"} for name, _ in calls[:MAX_CALLS_PER_TURN]]
             for name, args in calls[:MAX_CALLS_PER_TURN]:
                 if isinstance(args, dict) and "__invalid__" in args:
                     out.append({"tool": name, "ok": False, "error": "arguments were not valid JSON"})
@@ -285,7 +329,7 @@ class Bot:
         return out
 
     def _apply(self, name: str, args: dict, now: float, elapsed: float) -> dict:
-        self.recent_actions.append(name + (f"({next(iter(args.values()))})" if args else ""))
+        self.recent_actions.append(name + (f"({str(next(iter(args.values())))[:60]})" if args else ""))
         if name == "wait":
             self.wait_until = now + args.get("seconds", 5)
             return {"tool": name, "ok": True}
@@ -346,17 +390,32 @@ class Bot:
                 self.backoff_until = self.clock() + 5
             self.wake.wait(0.05)
             self.wake.clear()
+
+    def set_paused(self, paused: bool) -> None:
         with self.lock:
-            self.memory.save()
+            self.paused = paused
+            self.epoch += 1
+            self.outbox.clear()
+            self.backoff_until = NEG_INF
 
     def start(self) -> None:
         self.thread = threading.Thread(target=self.run, name=f"bot-{self.cfg.id}", daemon=True)
         self.thread.start()
 
-    def stop(self) -> None:
+    def request_stop(self) -> None:
         self._stop.set()
         self.wake.set()
+
+    def stop(self, timeout: float = 5) -> None:
+        """Save memory and stop; does not wait for an LLM request that is still running."""
+        self.request_stop()
         if self.thread:
-            self.thread.join(timeout=5)
-        if self.provider:
-            self.provider.close()
+            self.thread.join(timeout=timeout)
+        try:
+            with self.lock:
+                self.memory.save()
+        except Exception:  # the other bots still have to be saved
+            log.exception("[%s] cannot save memory", self.cfg.id)
+        for p in self.provider_chain:
+            if p:
+                p.close()

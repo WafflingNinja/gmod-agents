@@ -116,7 +116,8 @@ class OpenAIProvider(Provider):
         self.cfg = cfg
 
     def complete(self, messages, tools, max_tokens, temperature) -> Completion:
-        headers = {"Content-Type": "application/json", **self.cfg.extra_headers}
+        # Groq (Cloudflare) answers 403 "error code: 1010" to the default Python-urllib agent
+        headers = {"Content-Type": "application/json", "User-Agent": "python-llm-client/1.0", **self.cfg.extra_headers}
         key = self.cfg.api_key()
         if self.cfg.api_key_env and not key:
             raise ProviderError(f"env var {self.cfg.api_key_env} is not set")
@@ -161,6 +162,9 @@ def _cli_prompt(messages, tools) -> str:
             '[{"name":"say","arguments":{"text":"hi"}}]. No prose, no code fences. Do not use any of your own tools.')
 
 
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
 class CLIProvider(Provider):
     """Shells out to a CLI in an empty temp dir so it cannot touch files."""
 
@@ -180,11 +184,19 @@ class CLIProvider(Provider):
             shutil.rmtree(self._cwd, ignore_errors=True)
             self._cwd = None
 
-    def env(self) -> dict | None:
-        return None  # inherit
+    login_prefixes: tuple = ()
 
-    def command(self, prompt: str) -> list:
+    def env(self) -> dict:
+        """Player chat reaches these CLIs: give them their own login variables but no unrelated keys/tokens."""
+        return {k: v for k, v in os.environ.items()
+                if k.startswith(self.login_prefixes) or not any(w in k.upper() for w in ("KEY", "TOKEN", "SECRET", "PASSWORD"))}
+
+    def command(self) -> list:
+        """The command line. The prompt goes to stdin: it holds player chat, which must never be parsed by a shell."""
         raise NotImplementedError
+
+    def error_text(self, stdout: str, stderr: str) -> str:
+        return " ".join(_ANSI.sub("", stderr.strip() or stdout).split())[:300]
 
     def parse(self, stdout: str) -> tuple:
         """-> (reply text, tokens)"""
@@ -192,47 +204,58 @@ class CLIProvider(Provider):
 
     def complete(self, messages, tools, max_tokens, temperature) -> Completion:
         prompt = _cli_prompt(messages, tools)
-        cmd = self.command(prompt)
+        cmd = self.command()
         exe = shutil.which(cmd[0])
         if not exe:
             raise ProviderError(f"{self.cfg.name}: '{cmd[0]}' not found on PATH")
         try:
             r = subprocess.run([exe, *cmd[1:]], cwd=self.cwd, capture_output=True, encoding="utf-8", errors="replace",
-                               timeout=self.cfg.timeout, stdin=subprocess.DEVNULL, env=self.env())
+                               timeout=self.cfg.timeout, input=prompt, env=self.env())
         except subprocess.TimeoutExpired as e:
             raise ProviderError(f"{self.cfg.name} timed out after {self.cfg.timeout}s") from e
         except OSError as e:
             raise ProviderError(f"{self.cfg.name}: cannot run CLI: {e}") from e
         if r.returncode != 0:
-            raise ProviderError(f"{self.cfg.name}: exit {r.returncode}: {(r.stderr or r.stdout)[:200]}")
+            raise ProviderError(f"{self.cfg.name}: exit {r.returncode}: {self.error_text(r.stdout, r.stderr)}")
         text, tokens = self.parse(r.stdout)
         calls = _calls_from_text(text)
         return Completion(calls=calls, text="" if calls else text, tokens=tokens or (len(prompt) + len(text)) // 4)
 
 
 class OpenCodeProvider(CLIProvider):
-    def command(self, prompt):
-        return ["opencode", "run", "-m", self.cfg.model, "--archived", prompt]
+    login_prefixes = ("OPENCODE_",)
+
+    def env(self):
+        # opencode is an agent: deny its own tools (shell, files, web), it only has to answer with text.
+        # This needs --standalone: the shared background service would keep its own environment.
+        return {**super().env(), "OPENCODE_CONFIG_CONTENT": json.dumps({"permission": {"*": "deny"}})}
+
+    def command(self):
+        return ["opencode", "run", "--standalone", "-m", self.cfg.model, "--archived"]
 
     def parse(self, stdout):
-        text = re.sub(r"\x1b\[[0-9;]*m", "", stdout)
+        text = _ANSI.sub("", stdout)
         return "\n".join(l for l in text.splitlines() if not l.startswith("> ")).strip(), 0
 
 
 class ClaudeCLIProvider(CLIProvider):
     """Claude Code in print mode, no tools, no user settings/hooks, no saved session."""
 
-    def command(self, prompt):
+    login_prefixes = ("ANTHROPIC_", "CLAUDE_")
+
+    def command(self):
         cmd = ["claude", "-p", "--model", self.cfg.model, "--tools", "", "--no-session-persistence",
                "--setting-sources", "", "--strict-mcp-config", "--output-format", "json"]
         if self.cfg.effort:
             cmd += ["--effort", self.cfg.effort]
-        return cmd + [prompt]
+        return cmd
 
-    def env(self):
-        """Keep the CLI's own login (ANTHROPIC_/CLAUDE_) but not unrelated API keys/tokens."""
-        return {k: v for k, v in os.environ.items()
-                if k.startswith(("ANTHROPIC_", "CLAUDE_")) or not any(w in k.upper() for w in ("KEY", "TOKEN", "SECRET"))}
+    def error_text(self, stdout, stderr):
+        try:
+            result = json.loads(stdout).get("result")
+        except (ValueError, AttributeError):
+            result = None
+        return super().error_text(str(result or stdout), stderr if not result else "")
 
     def parse(self, stdout):
         try:

@@ -307,3 +307,41 @@ def test_cli_tempdir_is_lazy_and_cleaned_up(monkeypatch):
     assert os.path.isdir(d) and d == p.cwd
     p.close()
     assert not os.path.exists(d)
+
+
+def test_opencode_gets_no_unrelated_keys_and_no_tools(monkeypatch):
+    for k in ("GROQ_API_KEY", "GMAI_TOKEN", "DB_PASSWORD", "OPENCODE_API_KEY", "HOME"):
+        monkeypatch.setenv(k, "v")
+    seen = _patch_run(monkeypatch, stdout="ok")
+    OpenCodeProvider(ProviderConfig(name="o", type="opencode", model="m")).complete(MSGS, [], 10, 0)
+    env = seen["kw"]["env"]
+    assert not {"GROQ_API_KEY", "GMAI_TOKEN", "DB_PASSWORD"} & set(env)
+    assert {"OPENCODE_API_KEY", "HOME"} <= set(env)
+    assert json.loads(env["OPENCODE_CONFIG_CONTENT"])["permission"] == {"*": "deny"}
+    assert "--standalone" in seen["cmd"]  # the shared service would ignore this environment
+
+
+@pytest.mark.parametrize("text", ["\x01!kick bob", " \n/ban bob", "\t !x"])
+def test_say_prefix_check_sees_cleaned_text(text):
+    from daemon.tools import validate
+    assert validate("say", {"text": text})[0] is False
+
+
+def test_api_requests_do_not_look_like_a_python_script(monkeypatch):
+    seen = {}
+
+    def fake_open(req, timeout):
+        seen["agent"] = req.get_header("User-agent")
+        raise OSError("stop here")
+
+    monkeypatch.setattr(providers._OPENER, "open", fake_open)
+    with pytest.raises(ProviderError):
+        OpenAIProvider(ProviderConfig(name="g", type="openai", base_url="http://127.0.0.1:1/v1", model="m")).complete(MSGS, [], 10, 0)
+    assert seen["agent"] and "urllib" not in seen["agent"]  # Groq blocks that one with 403
+
+
+def test_forced_provider_has_no_failover():
+    from pathlib import Path
+    from daemon.config import load_config
+    cfg = load_config(Path(__file__).resolve().parents[1] / "config" / "gmai.json", force_provider="mock")
+    assert all(b.provider.name == "mock" and b.failovers == [] for b in cfg.bots)

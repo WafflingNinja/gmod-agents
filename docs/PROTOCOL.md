@@ -3,7 +3,7 @@
 - Transport: plain HTTP/1.1, JSON bodies, `Content-Type: application/json`.
 - The daemon listens on `127.0.0.1:27099` by default (`server.host` / `server.port` in config, `--host` / `--port` on the CLI). The addon's base URL is the `gmai_daemon_url` convar, or the contents of `garrysmod/data/gmai_daemon_url.txt` if that file exists (needed under Proton, where GMod refuses loopback HTTP).
 - The GMod side is always the client (GMod Lua `HTTP()`); it short-polls `/v1/sync` every `gmai_poll_interval` seconds (default 0.3) with at most one request in flight.
-- Auth (optional): if the daemon config sets `server.token_env` and that env var is non-empty, every request must carry `X-GMAI-Token: <token>`. GMod sends the value of the `gmai_token` convar. Missing/wrong token: `401`.
+- Auth (optional): if the daemon config sets `server.token_env` and that env var is non-empty, every request must carry `X-GMAI-Token: <token>`. GMod sends the content of `garrysmod/data/gmai_token.txt`, or the `gmai_token` convar if there is no such file. Missing/wrong token: `401`.
 - GMod's `util.TableToJSON({})` produces `[]`, so the daemon accepts `[]` anywhere an empty object is expected, and an empty body.
 - Errors: `400 {"ok": false, "error": "..."}` (bad JSON / bad shape / unknown bot), `401`, `404 {"ok":false,"error":"not found"}`, `500 {"ok":false,"error":"<ExceptionName>"}`. The daemon never crashes on bad input; the handler thread logs the traceback.
 - Body limit: 1 MB. At most 200 events per sync are processed.
@@ -26,13 +26,15 @@
 
 Request:
 ```json
-{"map": "gm_construct", "server": "my server", "addon_version": "0.1.0", "max_players": 8}
+{"map": "gm_construct", "server": "my server", "addon_version": "0.2.0", "max_players": 8, "fresh": true}
 ```
+`fresh` is true until the first successful hello after the addon was loaded. If bots were in the game less than 5 minutes ago, the daemon then queues `add` for them (map change).
+
 Response:
 ```json
 {
   "ok": true,
-  "daemon_version": "0.1.0",
+  "daemon_version": "0.2.0",
   "poll_interval": 0.3,
   "roster": [
     {"id": "alex", "name": "alex", "model": "male07", "color": [0.2, 0.55, 1.0], "aim_skill": 0.45}
@@ -50,6 +52,7 @@ Request (everything the addon knows since the previous sync):
 {
   "map": "gm_construct",
   "time": 1234.5,
+  "enabled": true,
   "players": [
     {"name": "Human", "bot": false, "alive": true},
     {"name": "alex", "bot": true, "alive": true}
@@ -85,6 +88,7 @@ Request (everything the addon knows since the previous sync):
 }
 ```
 Field notes:
+- `enabled` is the `gmai_enabled` convar (kill switch); missing means true.
 - `bots` only contains AI bots that are currently in the game. A bot that disappears from `bots` is treated as having left (its queued actions are dropped).
 - Flags (`crouch`, `noclip`, `in_water`, `clip`, `ammo`, `looking_at`) are omitted when false/absent. A dead bot sends only `{name, alive: false}`.
 - `dir` is relative to where the bot faces: `ahead`, `ahead-left`, `left`, `behind-left`, `behind`, `behind-right`, `right`, `ahead-right`.
@@ -161,9 +165,9 @@ For `external` bots reading the state consumes the NEW events (so an MCP agent s
 ### GET /v1/health
 
 ```json
-{"ok": true, "version": "0.1.0", "paused": false, "gmod_connected": true,
+{"ok": true, "version": "0.2.0", "paused": false, "gmod_connected": true, "game_enabled": true, "max_players": 8,
  "world": {"map": "gm_construct", "online": ["Human", "alex"]},
- "bots": {"alex": {"name": "alex", "in_game": true, "provider": "haiku",
+ "bots": {"alex": {"name": "alex", "in_game": true, "provider": "haiku", "active_provider": "haiku",
           "stats": {"calls": 12, "errors": 0, "tokens": 9500, "blocked_says": 0, "rate_limited": 0},
           "last_error": null, "tokens_last_hour": 9500}}}
 ```

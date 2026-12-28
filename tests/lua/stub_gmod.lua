@@ -39,7 +39,8 @@ function CreateConVar(name, default)
 	return { GetBool = function() return default ~= "0" and default ~= "" end,
 		GetInt = function() return tonumber(default) or 0 end,
 		GetFloat = function() return tonumber(default) or 0 end,
-		GetString = function() return default end }
+		GetString = function() return default end,
+		SetString = function(_, v) default = v end }
 end
 function MsgC(...) end
 function include(path) dofile(ADDON_LUA .. "/" .. path) end
@@ -67,6 +68,7 @@ cvars = { AddChangeCallback = function() end }
 concommand = { cmds = {} }
 function concommand.Add(name, fn) concommand.cmds[name] = fn end
 util = stub("util")
+file = { Read = function() return nil end }
 navmesh = {}
 
 -- everything else (net, player, ents, constraint, undo, ...) is a recording stub

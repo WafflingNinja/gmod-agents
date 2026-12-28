@@ -1,16 +1,18 @@
 # Troubleshooting
 
-Start with: `gmai_status` in the GMod console, `curl -s localhost:27099/v1/health`, and the daemon log (`data/daemon.log` if started with `--log-file`). GMod console output goes to `<gmod>/garrysmod/console.log` when the game runs with `-condebug`. All addon lines start with `[gmai]`.
+Started from the setup window? Read its last red line first, it names the step that failed. Otherwise start with: `gmai_status` in the GMod console, `curl -s localhost:27099/v1/health`, and the daemon log (`data/daemon.log` if started with `--log-file`). GMod console output goes to `<gmod>/garrysmod/console.log` when the game runs with `-condebug`. All addon lines start with `[gmai]`.
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | No `[gmai] gmod-agents ... loaded` line at map start | addon not found | Check the symlink: `ls <gmod>/garrysmod/addons/gmod_agents/lua/autorun/`. If the link exists but GMod (Proton) ignores it, copy the folder instead. Changing map reloads Lua. |
-| `daemon unreachable ... (unsuccessful)` / `connected=false` | daemon not running, or GMod blocks local HTTP | Start the daemon; launch GMod with `-allowlocalhttp`; `gmai_status` shows the URL in use. Under Proton loopback stays blocked: run the daemon with `--host <LAN/VPN addr>` and put `http://<addr>:27099` in `garrysmod/data/gmai_daemon_url.txt` (SETUP section 8), then change map (the file is read when the addon loads) |
+| `daemon unreachable ... (unsuccessful)` / `connected=false` | daemon not running, or GMod blocks local HTTP | Start the daemon; launch GMod with `-allowlocalhttp`; `gmai_status` shows the URL in use. Under Proton loopback stays blocked: run the daemon with `--host <LAN/VPN addr>` and put `http://<addr>:27099` in `garrysmod/data/gmai_daemon_url.txt` (SETUP section 8). The addon reads the file again on its next try |
 | Daemon `--host` fails with `Cannot assign requested address` | address is not on this machine | Use an address shown by `ip addr` / `ipconfig` |
 | Bot label stuck on "thinking..." / CLI provider very slow | `opencode`/`claude` providers start a process per decision (several seconds) | Raise the provider `timeout` and `think_interval`; check `last_error` in `/v1/health`; run the same CLI by hand to check it is logged in |
 | `provider error: ... cannot run CLI` | `opencode` / `claude` not on the daemon's PATH | Install it or start the daemon from a shell where it is on PATH |
 | Bot dead and never comes back | respawn timer not running (addon error) | The addon respawns dead bots after ~3 s; check console.log for `[gmai]`/Lua errors |
-| `HTTP 401` | token mismatch | Same value in the `GMAI_TOKEN` env var (or whatever `token_env` names) and `gmai_token` |
+| `HTTP 401` | token mismatch | Press Start in the setup window (it restarts the daemon and shares the token), or put the value of `GMAI_TOKEN` into `garrysmod/data/gmai_token.txt` |
+| `gmai_token ... is infinite, clamping value` | a token like `12e34...` was read as a number | Use a token that starts with `gmai_`, in `gmai_token.txt` |
+| `Free usage limit reached` / `hit your limit` | the AI account is out of quota | Pick another brain; bots with a `failover` list switch by themselves |
 | Daemon exits: `refusing to listen on ... without a token` | non-loopback `--host`/`server.host` with no token (or `token_env` names an empty variable) | Export the token variable named by `server.token_env`, or bind to 127.0.0.1 |
 | `HTTP 403` / `HTTP 415` from the daemon | `Origin` or foreign `Host` header, or POST without `Content-Type: application/json` | Browsers/proxies are blocked on purpose; use the addon, `ctl` or `mcp` clients, and point `--url` at the address the daemon listens on |
 | `gmai_add`: "no roster yet" | hello not done | `gmai_status`, then `gmai_reconnect` |

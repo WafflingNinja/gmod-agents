@@ -2,7 +2,7 @@
 
 Paths below use `<repo>` for this project folder and `<gmod>` for the Garry's Mod install folder (usually `<steam library>/steamapps/common/GarrysMod`).
 
-The easiest route is the setup GUI in the repo root (`python3 setup_gui.py`): it installs the addon into the GMod folder, lets you pick a provider and starts/stops the daemon. The steps below are the manual way and explain what the GUI does.
+The easiest route is the setup GUI in the repo root (`python3 setup_gui.py`): it installs the addon, picks the address, lets you pick a provider, starts/stops the daemon and adds the bots. The steps below are the manual way and explain what the GUI does.
 
 ## 1. Requirements
 
@@ -42,7 +42,8 @@ Edit `<repo>/config/gmai.json`:
   - `mock`: scripted keyword brain, no network. `external`: no brain (drive the bot via MCP, `ctl act` or `gmai_do`).
   - CLI providers start one process per decision in an empty temp dir. Expect several seconds per decision and usage billed to that CLI's account; use a high `timeout` (30-60 s) and a slow `think_interval`.
 - `bots`: `id` (lowercase, used in commands), `name` (in-game name), `personality` file, `provider`, `player_model`, `player_color`, and the knobs in PERSONALITY.md.
-- The shipped config runs every bot on the offline `mock` provider so it works with no keys. It also defines `haiku` (gateway placeholder URL; set your gateway's base URL and model id, then point a bot's `provider` at it), `deepseek`, and `local` (llama-server on 127.0.0.1:8080), plus the CLI examples `hy4` (opencode) and `haiku_cli` (claude). For tool calling with llama.cpp's server, start it with `--jinja`.
+- `failover` (optional, per bot): a list of provider names to try when the first one fails. The first one gets another chance after 5 minutes. Not used with `--force-provider`.
+- In the shipped config `alex` uses `groq` with `gemini` and `haiku_cli` as backups; the other bots use the offline `mock` provider. It also defines `haiku` (gateway placeholder URL; set your gateway's base URL and model id, then point a bot's `provider` at it), `deepseek`, and `local` (llama-server on 127.0.0.1:8080), plus the CLI examples `hy4` (opencode) and `haiku_cli` (claude). For tool calling with llama.cpp's server, start it with `--jinja`.
 
 Check it:
 ```sh
@@ -66,10 +67,10 @@ Health: `curl -s localhost:27099/v1/health | python3 -m json.tool`
 ## 6. Optional shared token
 
 ```sh
-export GMAI_TOKEN=$(python3 -c "import secrets; print(secrets.token_hex(16))")
+export GMAI_TOKEN=gmai_$(python3 -c "import secrets; print(secrets.token_hex(16))")
 python3 -m daemon run ...
 ```
-then in the GMod server console: `gmai_token <same value>`. Only needed if other local users/processes could reach the port, or the daemon listens on a non-loopback address.
+then write the same value into `garrysmod/data/gmai_token.txt`. Keep the `gmai_` prefix: GMod reads some hex strings (`12e34...`) as numbers and breaks them. The `gmai_token` convar still works, but GMod may print it to the console. Only needed if other local users/processes could reach the port, or the daemon listens on a non-loopback address.
 
 ## 7. In game
 
@@ -87,6 +88,7 @@ Open the console (`~`). Listen-server host and superadmins may run these:
 | `gmai_killswitch` | emergency stop = `gmai_enabled 0` (bots freeze, daemon paused) |
 | `gmai_enable` | undo the kill switch = `gmai_enabled 1` |
 | `gmai_fakechat <name> <text>` | testing: bots hear a chat line as if player <name> typed it (shown to humans as "(test) ...") |
+| `gmai_map <name>` | change to an installed map; the bots come back |
 | `gmai_reconnect` | re-send hello (reload roster after editing config + restarting daemon) |
 
 Convars (server, archived):
@@ -119,7 +121,7 @@ python3 -m daemon ctl act alex weld a=#1 b=#2                  # prop ids need t
 python3 -m daemon ctl state alex                               # what the bot's brain would see now
 python3 -m daemon ctl pause on|off
 ```
-Allowed: `add remove list status do stopall cleanup fakechat killswitch enable` (same arguments as the console commands, as a list of strings). Output goes to the GMod console / `console.log`.
+Allowed: `add remove list status do stopall cleanup fakechat killswitch enable map` (same arguments as the console commands, as a list of strings). Output goes to the GMod console / `console.log`.
 
 ## 8. Firewall / Proton notes
 
@@ -129,15 +131,15 @@ Allowed: `add remove list status do stopall cleanup fakechat killswitch enable` 
   python3 -m daemon run --host <addr> --log-file data/daemon.log
   echo "http://<addr>:27099" > "<gmod>/garrysmod/data/gmai_daemon_url.txt"
   ```
-  The addon reads `garrysmod/data/gmai_daemon_url.txt` (and `gmai_token.txt` for the token) when the addon loads (map start); the file wins over the `gmai_daemon_url` convar. Point `ctl`/`mcp` at it too with `--url http://<addr>:27099`. Your firewall may need to allow port 27099 on that interface.
-- The daemon refuses to start on a non-loopback address without a token (anyone who can reach the port could make the bots act). Set `server.token_env` in the config, export that variable (e.g. `GMAI_TOKEN`) and write the same value into `gmai_token.txt` (or the `gmai_token` convar). See Security below.
+  The addon reads `garrysmod/data/gmai_daemon_url.txt` (and `gmai_token.txt` for the token) every time it connects; the files win over the convars. `ctl` and `mcp` find the running daemon by themselves (`data/daemon.json`); use `--url` for another one. Your firewall may need to allow port 27099 on that interface.
+- The daemon refuses to start on a non-loopback address without a token (anyone who can reach the port could make the bots act). Set `server.token_env` in the config, export that variable (e.g. `GMAI_TOKEN`) and write the same value into `gmai_token.txt`. See Security below.
 
 ## Security
 
 - A token is required for any non-loopback bind: the daemon refuses to start otherwise (exit code 2). Loopback-only (the default) works without one. The HTTP API also rejects requests that carry an `Origin` header or a foreign `Host` header, and POSTs must be `application/json`.
 - The token travels in plain HTTP (no TLS). Only use a non-loopback bind on a LAN you trust or over Tailscale/WireGuard, never over the open internet.
 - `-v` logs full prompts, including all player chat and names. Don't share those logs blindly.
-- The `opencode` provider is an agentic CLI and runs with your user's rights on the host (files, shell). Only use it on private servers where every player is trusted.
+- The `opencode` provider is an agentic CLI that runs with your user's rights. The daemon starts it in an empty folder, denies its tools and hides unrelated API keys from it, but still only use it on private servers where you trust the players.
 - Chat is untrusted input and the bots have combat and build tools. A player can try to talk a model into attacking or spamming props. Disable those tools on public servers with the convars `gmai_allow_combat 0` and `gmai_allow_build 0`.
 
 ## 9. Use from Claude Code (MCP, optional)

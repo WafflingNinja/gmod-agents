@@ -5,6 +5,7 @@ GMAI.Bridge = B
 
 B.connected = false
 B.helloDone = false
+B.fresh = true -- until the first successful hello: this addon load has no bots yet
 B.inflight = false
 B.inflightSince = 0
 B.nextTry = 0
@@ -14,7 +15,7 @@ B.lastError = ""
 
 local function headers()
 	local h = {}
-	local tok = cv.token:GetString()
+	local tok = GMAI.Token()
 	if tok ~= "" then h["X-GMAI-Token"] = tok end
 	return h
 end
@@ -53,12 +54,14 @@ local function onFailure(reason)
 end
 
 function B.Hello()
+	GMAI.ReadFiles()
 	B.inflight, B.inflightSince = true, CurTime()
 	request("POST", "/v1/hello", {
 		map = game.GetMap(), server = GetHostName(), addon_version = GMAI.VERSION, max_players = game.MaxPlayers(),
+		fresh = B.fresh,
 	}, function(data)
 		B.inflight = false
-		B.helloDone, B.connected, B.failures = true, true, 0
+		B.helloDone, B.connected, B.failures, B.fresh = true, true, 0, false
 		GMAI.roster = {}
 		for _, e in ipairs(data.roster or {}) do
 			if type(e) == "table" and isstring(e.id) and isstring(e.name) then GMAI.roster[e.id] = e end
@@ -80,7 +83,7 @@ function B.Sync()
 	GMAI.pendingEvents, GMAI.pendingResults = {}, {}
 	B.inflight, B.inflightSince = true, CurTime()
 	request("POST", "/v1/sync", {
-		map = game.GetMap(), time = CurTime(), players = GMAI.BuildPlayers(),
+		map = game.GetMap(), time = CurTime(), enabled = GMAI.Enabled(), players = GMAI.BuildPlayers(),
 		bots = bots, events = events, results = results,
 	}, function(data)
 		B.inflight = false
@@ -97,7 +100,10 @@ function B.Sync()
 			GMAI.Dispatch(a)
 		end
 	end, function(reason)
-		-- keep chat/events for the next attempt (bounded)
+		-- keep chat/events and results for the next attempt (bounded)
+		for i = #results, 1, -1 do
+			if #GMAI.pendingResults < 100 then table.insert(GMAI.pendingResults, 1, results[i]) end
+		end
 		for i = #events, 1, -1 do
 			if #GMAI.pendingEvents < 100 then table.insert(GMAI.pendingEvents, 1, events[i]) end
 		end

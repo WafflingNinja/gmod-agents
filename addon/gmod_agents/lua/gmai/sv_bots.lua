@@ -64,7 +64,9 @@ end
 hook.Add("PlayerSpawn", "gmai_spawn", function(ply)
 	if not ply.gmai then return end
 	local b = ply.gmai
-	b.task, b.move, b.build, b.aim, b.lookOverride = { type = "idle" }, nil, nil, nil, nil
+	local keep = b.task and b.task.type == "follow" and IsValid(b.task.ent) -- PlayerDeath leaves "follow" running
+	if not keep then b.task = { type = "idle" } end
+	b.move, b.build, b.aim, b.lookOverride = nil, nil, nil, nil
 	b.jumpQueue, b.crouchUntil, b.typingUntil = 0, 0, 0
 	timer.Simple(0, function()
 		if IsValid(ply) and ply.gmai then
@@ -213,6 +215,14 @@ end)
 adminCmd("gmai_enable", "re-enable AI bots after a kill switch (same as gmai_enabled 1)", function(ply)
 	RunConsoleCommand("gmai_enabled", "1")
 	reply(ply, "AI bots enabled")
+end)
+
+adminCmd("gmai_map", "gmai_map <name> - change the map (bots come back by themselves)", function(ply, args)
+	local name = args[1] or ""
+	if not string.find(name, "^[%w_%-%.]+$") then reply(ply, "usage: gmai_map <name>") return end
+	if not file.Exists("maps/" .. name .. ".bsp", "GAME") then reply(ply, "map %s is not installed", name) return end
+	reply(ply, "changing map to %s", name)
+	game.ConsoleCommand("changelevel " .. name .. "\n")
 end)
 
 -- Testing aid: inject a chat line as if player <name> typed it (bots react; shown to everyone as a test line).

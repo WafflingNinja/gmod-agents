@@ -78,15 +78,18 @@ function A.typing(ply, b, a, args)
 end
 
 function A.say(ply, b, a, args)
-	if not isstring(args.text) or args.text == "" then return false, "empty message", true end
+	if not isstring(args.text) then return false, "empty message", true end
+	-- clean first, then check exactly the string that is sent
+	local text = string.Trim((string.gsub(args.text, "[%c]", " ")))
+	text = string.Trim(string.sub(text, 1, 126))
+	if text == "" then return false, "empty message", true end
 	-- chat-command addons (ULX, DarkRP...) would run "!cmd" / "/cmd" as a command
-	if string.find(string.Trim(args.text), "^[!/]") then return false, "messages must not start with ! or /", true end
+	if string.find(text, "^[!/]") then return false, "messages must not start with ! or /", true end
 	local now = CurTime()
 	b.sayTimes = b.sayTimes or {}
 	while b.sayTimes[1] and now - b.sayTimes[1] > 5 do table.remove(b.sayTimes, 1) end
 	if #b.sayTimes >= 3 then return false, "chat rate limit (3 per 5 s)", true end
 	table.insert(b.sayTimes, now)
-	local text = string.gsub(string.sub(args.text, 1, 126), "[%c]", " ")
 	ply:Say(text, args.team == true)
 	b.typingUntil = 0
 end
@@ -126,6 +129,19 @@ function A.build(ply, b, a, args)
 		return false, why, true
 	end
 	return true, "started building " .. args.structure, false
+end
+
+function A.build_design(ply, b, a, args)
+	local steps, skipped = Build.ParseDesign(args.parts)
+	if #steps == 0 then return false, "no usable parts; format: kind x y z pitch yaw roll color; ...", true end
+	local name = string.sub(tostring(args.name or "design"), 1, 40)
+	GMAI.SetTask(ply, { type = "build", target = name, action = a, status = "building" })
+	local ok, why = Build.StartSteps(ply, b, name, steps, Build.DesignDistance(steps), a)
+	if not ok then
+		b.task = { type = "idle" }
+		return false, why, true
+	end
+	return true, string.format("started building %s: %d parts%s", name, #steps, skipped > 0 and (", " .. skipped .. " bad parts skipped") or ""), false
 end
 
 local function edit(fn)
@@ -178,6 +194,9 @@ function A.noclip(ply, b, a, args)
 end
 
 -- ---------------------------------------------------------------- dispatcher
+-- These would leave a half-finished build behind. "stop" and fighting still interrupt it.
+local WAITS_FOR_BUILD = { walk_to = true, follow = true, build = true, build_design = true }
+
 function GMAI.Dispatch(a)
 	if type(a) ~= "table" or not isstring(a.tool) or not isstring(a.bot) then return end
 	local ply = GMAI.bots[a.bot]
@@ -190,6 +209,10 @@ function GMAI.Dispatch(a)
 	if type(a.args) ~= "table" then a.args = {} end
 	if not ply:Alive() and a.tool ~= "say" and a.tool ~= "typing" and a.tool ~= "thinking" then
 		GMAI.Result(ply, a, false, "you are dead", true)
+		return
+	end
+	if WAITS_FOR_BUILD[a.tool] and ply.gmai.build then
+		GMAI.Result(ply, a, false, "you are still building, let it finish (or call stop first)", true)
 		return
 	end
 	local okCall, ok, msg, final = pcall(fn, ply, ply.gmai, a, a.args)

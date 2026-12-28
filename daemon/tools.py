@@ -7,6 +7,8 @@ sent to Lua.
 
 from __future__ import annotations
 
+from .summary import clean_text
+
 TARGET_DESC = (
     "Player name (partial ok), '#N' for one of your props, 'x,y,z' world coords, "
     "'looking' (what you are aiming at) or 'random' (somewhere nearby)."
@@ -15,9 +17,10 @@ TARGET_DESC = (
 PROP_KINDS = [
     "crate", "barrel", "blue_barrel", "chair", "table", "couch", "fridge", "door",
     "melon", "tire", "plate_small", "plate", "plate_big", "plate_long", "block",
-    "block_big", "wedge", "pipe", "lamp", "bathtub", "dumpster", "car",
+    "block_big", "wedge", "pipe", "lamp", "bathtub", "dumpster", "car", "tnt",
+    "cube_tiny", "beam", "slab", "sphere", "cone", "disc", "tube",
 ]
-STRUCTURES = ["wall", "tower", "ramp", "platform", "fort", "stairs", "bridge"]
+STRUCTURES = ["wall", "tower", "ramp", "platform", "fort", "stairs", "bridge", "tnt_box"]
 WEAPONS = [
     "physgun", "toolgun", "camera", "crowbar", "stunstick", "pistol", "357",
     "smg", "ar2", "ak47", "shotgun", "crossbow", "rpg", "grenade", "slam", "fists", "gravgun",
@@ -62,11 +65,25 @@ TOOLS: list[dict] = [
          "near": {"type": "string", "description": "Optional target to place it at/on. " + TARGET_DESC},
          "freeze": {"type": "boolean"}},
          "required": ["kind"]}},
-    {"name": "build", "description": "Build a small structure in front of you, prop by prop (takes a few seconds).",
+    {"name": "build", "description": "Build a small structure in front of you, prop by prop (takes a few seconds). tnt_box = a cube full of TNT with an open lid. TNT is live: it explodes when shot.",
      "parameters": {"type": "object", "properties": {
          "structure": {"type": "string", "enum": STRUCTURES},
          "size": {"type": "integer", "minimum": 1, "maximum": 4}},
          "required": ["structure"]}},
+    {"name": "build_design", "description": (
+        "Build ANYTHING you can design yourself (house, robot, car, statue, letters, ship...) from up to 100 parts, welded into one thing that players can drag. "
+        "Use it when a player asks for something that 'build' does not have. Make it recognisable, with colors. "
+        "parts = 'kind x y z pitch yaw roll color' separated by ';'. Units: a player is 72 tall. x = away from you, y = left, "
+        "z = height of the part's BOTTOM above the ground (0 = on the ground); x and y are the part's middle. Angles in degrees, "
+        "color optional. Sizes (x,y,z unrotated): block_big 47 cube, block 24 cube, cube_tiny 12 cube, beam 12x95x12, "
+        "slab 47x95x47, plate 95x95x3, plate_small 47x47x3, plate_long 47x190x3, plate_big 190x190x3, sphere 47, cone 47, "
+        "disc 95x95x3, tube 47x47x95 (hollow), wedge 47, plus the other prop kinds. pitch 90 stands a plate up facing x; "
+        "pitch 90 yaw 90 facing y. Colors: red orange yellow green blue purple pink brown black gray white cyan. "
+        "Example: 'block_big 0 0 0 0 0 0 red; cone 0 0 47 0 0 0 green'")
+     , "parameters": {"type": "object", "properties": {
+         "name": {"type": "string", "maxLength": 40, "description": "What it is, e.g. 'house'."},
+         "parts": {"type": "string", "minLength": 5, "maxLength": 8000}},
+         "required": ["name", "parts"]}},
     {"name": "weld", "description": "Weld two of your props together ('#A', '#B').",
      "parameters": {"type": "object", "properties": {
          "a": {"type": "string"}, "b": {"type": "string", "description": "'#N' or 'world' to weld to the ground."}},
@@ -167,7 +184,7 @@ def validate(name: str, args) -> tuple[bool, dict | str]:
         if spec["type"] in ("number", "integer"):
             val = max(spec.get("minimum", val), min(spec.get("maximum", val), val))
         if spec["type"] == "string":
-            val = val.strip()
+            val = clean_text(val, 10_000)  # before the checks below, so they see what the game will see
             if len(val) < spec.get("minLength", 0):
                 return False, f"{name}.{key} is empty"
             if name == "say" and key == "text" and val[0] in "!/":
